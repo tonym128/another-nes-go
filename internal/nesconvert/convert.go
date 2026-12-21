@@ -122,7 +122,7 @@ func Convert(dataDir, outPath string, cfg *Config, rt nesruntime.Runtime,
 		}
 		pcfg := awvm.ProfileCfg{
 			Parts: presentSet, FirstPart: first, InitialVars: cfg.InitialVars,
-			Strings: stringsMap, ProfileDemo3: cfg.ProfileDemo3,
+			Strings: stringsMap, ProfileDemo3: cfg.ProfileDemo3, ProfileWalkers: cfg.ProfileWalkers,
 		}
 		prof, err = awvm.RunProfile(data, pcfg, cfg.ProfileSeconds, nil, log)
 		if err != nil {

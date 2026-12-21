@@ -34,5 +34,32 @@ func TestEmbeddedConfigsMatchRepo(t *testing.T) {
 		if cfg.StringsPath != "strings.json" || cfg.Dir != "config" {
 			t.Fatalf("PresetConfig(%q) strings=%q dir=%q", tc.name, cfg.StringsPath, cfg.Dir)
 		}
+		if !cfg.ProfileWalkers {
+			t.Fatalf("PresetConfig(%q) ProfileWalkers=false, want true", tc.name)
+		}
+	}
+}
+
+func TestParseConfigProfileWalkersToggle(t *testing.T) {
+	cDefault, err := ParseConfig([]byte(`{"first_part": 16001}`), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cDefault.ProfileWalkers {
+		t.Fatalf("default ProfileWalkers=false, want true")
+	}
+	cFalse, err := ParseConfig([]byte(`{"profile_walkers": false}`), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cFalse.ProfileWalkers {
+		t.Fatalf("explicit false ProfileWalkers=true, want false")
+	}
+	cTrue, err := ParseConfig([]byte(`{"profile_walkers": true}`), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cTrue.ProfileWalkers {
+		t.Fatalf("explicit true ProfileWalkers=false, want true")
 	}
 }
