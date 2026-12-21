@@ -36,6 +36,11 @@ static const uint16_t NOISE_PERIOD[16] = {
     4, 8, 16, 32, 64, 96, 128, 160, 202, 254, 380, 508, 762, 1016, 2034, 4068
 };
 
+static const uint16_t DMC_PERIOD[16] = {
+    428, 380, 340, 320, 286, 254, 226, 214,
+    190, 160, 142, 128, 106,  84,  72,  54
+};
+
 typedef struct {
     uint8_t duty;
     uint8_t vol;
@@ -65,10 +70,36 @@ typedef struct {
 } noise_t;
 
 typedef struct {
+    uint8_t flags;           /* bit 7 IRQ, bit 6 loop */
+    uint16_t period;         /* CPU cycles per bit */
+    uint16_t timer;
+    uint8_t output_level;    /* 7-bit DAC 0..127 */
+    uint16_t sample_addr;    /* $C000 + ($4012 * 64) */
+    uint16_t sample_len;     /* ($4013 * 16) + 1 */
+    uint16_t curr_addr;
+    uint16_t bytes_remaining;
+    uint8_t shift_reg;
+    uint8_t bits_remaining;
+    int silence;
+    int enabled;
+    uint32_t triggers;
+    uint32_t bytes_fetched;
+    uint8_t min_dac;
+    uint8_t max_dac;
+    int dac_seen;
+    uint8_t last_rate;
+    uint16_t last_addr;
+    uint16_t last_len;
+    uint8_t last_bank;
+} dmc_t;
+
+typedef struct {
     pulse_t p[2];
     pulse_t mp[2];
     tri_t tri;
     noise_t noise;
+    dmc_t dmc;
+    agnes_t *nes;
     int odd_cycle;
     double cyc_acc;
     double cyc_per_sample;
@@ -122,12 +153,42 @@ static void apu_write(void *user, uint16_t addr, uint8_t val) {
         s->noise.period = NOISE_PERIOD[val & 0x0F];
     } else if (addr == 0x400F) {
         /* length reload; runtime uses constant volume + halt */
+    } else if (addr == 0x4010) {
+        s->dmc.flags = val & 0xC0;
+        s->dmc.last_rate = val & 0x0F;
+        s->dmc.period = DMC_PERIOD[s->dmc.last_rate];
+    } else if (addr == 0x4011) {
+        s->dmc.output_level = val & 0x7F;
+    } else if (addr == 0x4012) {
+        s->dmc.sample_addr = (uint16_t)(0xC000u + ((uint16_t)val << 6));
+    } else if (addr == 0x4013) {
+        s->dmc.sample_len = (uint16_t)(((uint16_t)val << 4) + 1u);
     } else if (addr == 0x4015) {
         s->p[0].enabled = (val & 1) != 0;
         s->p[1].enabled = (val & 2) != 0;
         s->tri.enabled  = (val & 4) != 0;
         s->noise.enabled = (val & 8) != 0;
+        s->dmc.enabled = (val & 16) != 0;
         if (!s->tri.enabled) s->tri.active = 0;
+        if (!s->dmc.enabled) {
+            s->dmc.bytes_remaining = 0;
+        } else if (s->dmc.bytes_remaining == 0) {
+            s->dmc.curr_addr = s->dmc.sample_addr;
+            s->dmc.bytes_remaining = s->dmc.sample_len;
+            s->dmc.last_addr = s->dmc.sample_addr;
+            s->dmc.last_len = s->dmc.sample_len;
+            s->dmc.triggers++;
+            if (s->nes) {
+                s->dmc.last_bank = s->nes->mapper.m5.prg_regs[3] & 0x7F;
+            }
+            if (s->dmc.silence) {
+                s->dmc.bits_remaining = 0;
+            }
+            printf("  [DMC trigger #%u] bank=%u addr=$%04X len=%u rate=$%02X\n",
+                   s->dmc.triggers, s->dmc.last_bank, s->dmc.last_addr,
+                   s->dmc.last_len, s->dmc.last_rate);
+            fflush(stdout);
+        }
     } else if (addr >= 0x5000 && addr <= 0x5003) {
         pulse_write(&s->mp[0], addr - 0x5000, val);
     } else if (addr >= 0x5004 && addr <= 0x5007) {
@@ -136,6 +197,14 @@ static void apu_write(void *user, uint16_t addr, uint8_t val) {
         s->mp[0].enabled = (val & 1) != 0;
         s->mp[1].enabled = (val & 2) != 0;
     }
+}
+
+static uint8_t apu_read(void *user, uint16_t addr) {
+    synth_t *s = (synth_t *)user;
+    if (addr == 0x4015) {
+        return s->dmc.bytes_remaining > 0 ? 0x10 : 0x00;
+    }
+    return 0;
 }
 
 static inline void step_pulse(pulse_t *p) {
@@ -174,6 +243,44 @@ static void apu_clock(void *user, int cpu_cycles) {
         } else {
             s->noise.timer--;
         }
+        /* DMC clocks every CPU cycle (1 bit per DMC_PERIOD[rate]) */
+        if (s->dmc.timer == 0) {
+            s->dmc.timer = s->dmc.period ? s->dmc.period : 428;
+            if (!s->dmc.silence) {
+                if (s->dmc.shift_reg & 1) {
+                    if (s->dmc.output_level <= 125) s->dmc.output_level += 2;
+                } else {
+                    if (s->dmc.output_level >= 2) s->dmc.output_level -= 2;
+                }
+                if (!s->dmc.dac_seen) {
+                    s->dmc.min_dac = s->dmc.max_dac = s->dmc.output_level;
+                    s->dmc.dac_seen = 1;
+                } else {
+                    if (s->dmc.output_level < s->dmc.min_dac) s->dmc.min_dac = s->dmc.output_level;
+                    if (s->dmc.output_level > s->dmc.max_dac) s->dmc.max_dac = s->dmc.output_level;
+                }
+            }
+            s->dmc.shift_reg >>= 1;
+            if (s->dmc.bits_remaining == 0) {
+                s->dmc.bits_remaining = 8;
+                if (s->dmc.bytes_remaining > 0 && s->nes) {
+                    s->dmc.shift_reg = mapper_read(s->nes, s->dmc.curr_addr);
+                    s->dmc.bytes_fetched++;
+                    s->dmc.curr_addr = (s->dmc.curr_addr == 0xFFFF) ? 0x8000 : (uint16_t)(s->dmc.curr_addr + 1);
+                    s->dmc.bytes_remaining--;
+                    s->dmc.silence = 0;
+                    if (s->dmc.bytes_remaining == 0 && (s->dmc.flags & 0x40)) {
+                        s->dmc.curr_addr = s->dmc.sample_addr;
+                        s->dmc.bytes_remaining = s->dmc.sample_len;
+                    }
+                } else {
+                    s->dmc.silence = 1;
+                }
+            }
+            s->dmc.bits_remaining--;
+        } else {
+            s->dmc.timer--;
+        }
         /* Pulses clock every 2 CPU cycles */
         s->odd_cycle ^= 1;
         if (s->odd_cycle) {
@@ -188,10 +295,11 @@ static void apu_clock(void *user, int cpu_cycles) {
         int m_sum = out_pulse(&s->mp[0]) + out_pulse(&s->mp[1]);
         int t_val = (s->tri.enabled && s->tri.active && s->tri.period >= 2) ? TRI_SEQ[s->tri.step] : 0;
         int n_val = (s->noise.enabled && (s->noise.lfsr & 1) == 0) ? s->noise.vol : 0;
+        int d_val = s->dmc.output_level;
 
         double p_out = p_sum ? (95.88 / (8128.0 / p_sum + 100.0)) : 0.0;
         double m_out = m_sum ? (95.88 / (8128.0 / m_sum + 100.0)) : 0.0;
-        double tnd_in = t_val / 8227.0 + n_val / 12241.0;
+        double tnd_in = t_val / 8227.0 + n_val / 12241.0 + d_val / 22638.0;
         double tnd_out = tnd_in > 0.0 ? (159.79 / (1.0 / tnd_in + 100.0)) : 0.0;
 
         s->mix_sum += (p_out + tnd_out + m_out * 0.90);
@@ -266,12 +374,17 @@ int main(int argc, char **argv) {
     synth.mp[1].is_mmc5 = 1;
     synth.noise.lfsr = 1;
     synth.noise.period = NOISE_PERIOD[0];
+    synth.dmc.silence = 1;
+    synth.dmc.period = DMC_PERIOD[0];
+    synth.dmc.timer = DMC_PERIOD[0];
+    synth.dmc.bits_remaining = 8;
     synth.cyc_per_sample = CPU_HZ / SAMPLE_HZ;
     synth.wav = af;
 
     agnes_t *nes = agnes_make();
     if (!agnes_load_ines_data(nes, rom, rsz)) { fprintf(stderr, "failed to load ROM\n"); return 1; }
-    agnes_set_apu_hooks(apu_write, NULL, apu_clock, &synth);
+    synth.nes = nes;
+    agnes_set_apu_hooks(apu_write, apu_read, apu_clock, &synth);
     agnes_input_t none = {0};
     agnes_set_input(nes, &none, NULL);
 
@@ -325,5 +438,8 @@ done:
     agnes_destroy(nes);
     printf("Recorded %d frames (%.2f s), %u audio samples (%.2f s)\n",
            recorded, recorded / 60.0988, synth.samples_written, synth.samples_written / SAMPLE_HZ);
+    printf("DMC stats: %u triggers, %u bytes fetched, DAC range %u..%u (seen=%d)\n",
+           synth.dmc.triggers, synth.dmc.bytes_fetched,
+           synth.dmc.min_dac, synth.dmc.max_dac, synth.dmc.dac_seen);
     return 0;
 }

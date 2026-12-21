@@ -491,13 +491,13 @@ util_music:
     pla
     ora #ROM
     sta snd_bank
-    sta shC
-    sta MMC5_BANKC
-    lda $C000
+    sta shA
+    sta MMC5_BANKA
+    lda $A000
     sta snd_nord
-    lda $C001
+    lda $A001
     sta snd_step
-    lda $C002
+    lda $A002
     sta snd_step+1
     lda m2
     ora m2+1
@@ -545,17 +545,17 @@ snd_tempo:
 @r:
     rts
 
-; snd_ord -> snd_ptr at that order's pattern, 64 rows (module bank at $C000)
+; snd_ord -> snd_ptr at that order's pattern, 64 rows (module bank at $A000)
 snd_seek:
     ldy snd_ord
-    lda $C003,y             ; the pattern's slot
+    lda $A003,y             ; the pattern's slot
     asl a
     clc
     adc snd_nord
     tay                     ; 2 x slot + orders (assumes fewer than 128 of each)
-    lda $C003,y
+    lda $A003,y
     sta snd_ptr
-    lda $C004,y
+    lda $A004,y
     sta snd_ptr+1
     lda #64
     sta snd_rows
@@ -578,7 +578,7 @@ snd_silence:
     bpl @v
     rts
 
-; stop all synthesised SFX voices cleanly (called on init, part load, skip)
+; stop all synthesised SFX voices and DPCM cleanly (called on init, part load, skip)
 sfx_silence:
     inc sfx_lock
     lda #0
@@ -586,8 +586,11 @@ sfx_silence:
     sta sfx_t_dur
     sta sfx_n_dur
     sta sfx_seq_dur
+    sta dpcm_active
     sta $4008
     sta $400B
+    lda #$0F
+    sta $4015               ; stop any active 2A03 DMC playback
     lda #$30
     sta $4000
     sta $400C
@@ -599,7 +602,7 @@ util_snd_frame:
     lda snd_on
     beq @sfx
     lda snd_bank
-    sta MMC5_BANKC
+    sta MMC5_BANKA
     inc snd_acc+1
 @due:
     lda snd_acc
@@ -785,21 +788,136 @@ util_sound:
     sta $400B
 @stop_n:
     lda sfx_n_dur
-    beq @stop_done
+    beq @stop_dpcm
     lda sfx_n_ch
     cmp tmp4
-    bne @stop_done
+    bne @stop_dpcm
     lda #0
     sta sfx_n_dur
     lda #$30
     sta $400C
+@stop_dpcm:
+    lda dpcm_active
+    beq @stop_done
+    lda dpcm_ch
+    cmp tmp4
+    bne @stop_done
+    lda #0
+    sta dpcm_active
+    lda #$0F
+    sta $4015
 @stop_done:
     dec sfx_lock
     rts
 @play:
     lda m1+1
-    bne @done
+    beq @play_ok
+    rts
+@play_ok:
     jsr map_dir
+    ; Check optional 2A03 DPCM hero SFX table (MMC5_BANKC is exclusive to DMC).
+    lda tmp3
+    cmp #4
+    bcs @dscan
+    jmp @dpcm_done
+@dscan:
+    lda DIR_DPCM
+    sta ptr0
+    lda DIR_DPCM+1
+    sta ptr0+1
+@dfind:
+    ldy #0
+    lda (ptr0),y
+    cmp #$FF
+    bne @dfind_chk
+    jmp @dpcm_done
+@dfind_chk:
+    cmp m1
+    beq @dfound
+    lda ptr0
+    clc
+    adc #5
+    sta ptr0
+    bcc @dfind
+    inc ptr0+1
+    bne @dfind
+@dfound:
+    iny
+    lda (ptr0),y
+    sta tmp5                ; ROM bank (0..127)
+    iny
+    lda (ptr0),y
+    sta tmp6                ; addr64 ($C000 + addr64*64)
+    iny
+    lda (ptr0),y
+    sta tmp7                ; len16  (len16*16 + 1)
+    iny
+    lda (ptr0),y
+    sta m2                  ; bits 0..3 base DMC rate, bit 7 suppress, bit 6 layer
+    and #$0F
+    ; Pitch-shift DMC rate +/- 1..2 steps around VM ref freq 20 (clamped 0..15).
+    ldx tmp2
+    cpx #12
+    bcs @df1
+    sec
+    sbc #2
+    jmp @dfclamp
+@df1:
+    cpx #17
+    bcs @df2
+    sec
+    sbc #1
+    jmp @dfclamp
+@df2:
+    cpx #24
+    bcc @dfclamp
+    cpx #29
+    bcs @df3
+    clc
+    adc #1
+    jmp @dfclamp
+@df3:
+    clc
+    adc #2
+@dfclamp:
+    ora #0                  ; refresh N flag from A (cpx/bcc may leave N=1)
+    bpl @df_lo
+    lda #0
+@df_lo:
+    cmp #16
+    bcc @df_ok
+    lda #15
+@df_ok:
+    pha
+    lda #$0F
+    sta $4015               ; stop previous DMC cleanly before switching bank
+    lda tmp5
+    ora #ROM
+    sta shC
+    sta MMC5_BANKC          ; dedicated DPCM window ($C000-$DFFF)
+    pla
+    sta $4010               ; rate index (no IRQ, no loop)
+    lda #$40
+    sta $4011               ; center 7-bit DAC level
+    lda tmp6
+    sta $4012
+    lda tmp7
+    sta $4013
+    lda #$1F
+    sta $4015               ; start DMC DMA playback
+    lda #1
+    sta dpcm_active
+    lda tmp4
+    sta dpcm_ch
+    lda m2
+    bmi @done               ; bit 7: pure DPCM, suppress synth
+    and #$40
+    beq @dpcm_done
+    lda tmp3
+    cmp #8
+    bcc @dpcm_done
+    lsr tmp3                ; bit 6: layer softer synth beneath DPCM
+@dpcm_done:
     lda DIR_SFX
     sta ptr0
     lda DIR_SFX+1
@@ -1177,7 +1295,7 @@ sfx_seq_adv:
     rts
 
 ; execute commands from (sfx_seq_ptr) in DIR_BANK until WAIT (1..127) or END (0).
-; NMI-safe: touches only sfx_* vars, A, X, Y (DIR_BANK must be mapped at $C000).
+; NMI-safe: touches only sfx_* vars, A, X, Y (DIR_BANK must be mapped at $A000).
 sfx_seq_run:
 @cmd:
     ldy #0
@@ -1555,13 +1673,13 @@ util_sfx_frame:
     beq @run
     rts
 @run:
-    ; ---- scripted SFX sequencer (reads DIR_BANK at $C000; NMI restores shC)
+    ; ---- scripted SFX sequencer (reads DIR_BANK at $A000; NMI restores shA)
     lda sfx_seq_dur
     beq @p_tick
     dec sfx_seq_dur
     bne @p_tick
     lda #ROM|DIR_BANK
-    sta MMC5_BANKC
+    sta MMC5_BANKA
     jsr sfx_seq_run
     ; ---- pulse voice ($4000-$4003)
 @p_tick:
@@ -1873,44 +1991,44 @@ util_load_bitmap:
     iny
     lda (ptr0),y
     ora #ROM
-    sta shC
-    sta MMC5_BANKC
+    sta shA
+    sta MMC5_BANKA
     lda #0
     sta sh6
     sta MMC5_BANK6
     ldx #0
 @cp:
-    lda $C000,x
+    lda $A000,x
     sta $6000,x
-    lda $C100,x
+    lda $A100,x
     sta $6100,x
-    lda $C200,x
+    lda $A200,x
     sta $6200,x
-    lda $C300,x
+    lda $A300,x
     sta $6300,x
-    lda $C400,x
+    lda $A400,x
     sta $6400,x
-    lda $C500,x
+    lda $A500,x
     sta $6500,x
-    lda $C600,x
+    lda $A600,x
     sta $6600,x
-    lda $C700,x
+    lda $A700,x
     sta $6700,x
-    lda $C800,x
+    lda $A800,x
     sta $6800,x
-    lda $C900,x
+    lda $A900,x
     sta $6900,x
-    lda $CA00,x
+    lda $AA00,x
     sta $6A00,x
-    lda $CB00,x
+    lda $AB00,x
     sta $6B00,x
-    lda $CC00,x
+    lda $AC00,x
     sta $6C00,x
-    lda $CD00,x
+    lda $AD00,x
     sta $6D00,x
-    lda $CE00,x
+    lda $AE00,x
     sta $6E00,x
-    lda $CF00,x             ; tile palette map
+    lda $AF00,x             ; tile palette map
     sta $6F00,x
     inx
     bne @cp
@@ -2249,6 +2367,7 @@ util_draw_string:
     rts
 @got:
     lda #ROM|UTIL_BANK      ; span's tables at $A000 (call_util maps the
+    sta shA
     sta MMC5_BANKA          ; code banks back afterwards)
     lda color
     jsr color_planes

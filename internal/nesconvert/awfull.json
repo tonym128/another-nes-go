@@ -1,5 +1,6 @@
 {
   "first_part": 16001,
+  "dpcm_sfx": true,
   "skip_parts": {"16001": 16002, "16007": 16001},
   "initial_vars": {
     "0x54": 129,
