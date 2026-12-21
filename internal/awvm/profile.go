@@ -12,11 +12,12 @@ import (
 // parses it: parts, first part, the ordered initial variables, the string
 // table and the demo3 flag).
 type ProfileCfg struct {
-	Parts        map[int]awbase.PartRes
-	FirstPart    int
-	InitialVars  []IVar
-	Strings      map[int]string
-	ProfileDemo3 bool
+	Parts          map[int]awbase.PartRes
+	FirstPart      int
+	InitialVars    []IVar
+	Strings        map[int]string
+	ProfileDemo3   bool
+	ProfileWalkers bool
 }
 
 // RunProfile plays from the first part with no input for about `seconds` of
@@ -62,10 +63,15 @@ func RunProfile(data *awbase.Data, cfg ProfileCfg, seconds float64,
 		}
 	}
 	// Profile any parts not reached by the no-input run (later levels &
-	// finale): keep running while new palettes keep appearing.
+	// finale): keep running while new palettes keep appearing. Parts with
+	// dedicated scripted gameplay walkers (16003–16006) are driven by
+	// RunWalkers instead of idling with no input.
 	unseen := []int{}
 	for _, pid := range sortedPartKeys(parts) {
 		if !containsInt(prof.PartsSeen, pid) {
+			if cfg.ProfileWalkers && HasInteractiveWalker(pid) {
+				continue
+			}
 			unseen = append(unseen, pid)
 		}
 	}
@@ -98,6 +104,11 @@ func RunProfile(data *awbase.Data, cfg ProfileCfg, seconds float64,
 	}
 	if len(unseen) > 0 && log != nil {
 		log("  colour profile, extra parts: %s", joinParts(unseen))
+	}
+	if cfg.ProfileWalkers {
+		if _, err := RunWalkers(data, cfg, prof, onFrame, log); err != nil {
+			return nil, err
+		}
 	}
 	if err := profileStatic(data, parts, cfg.InitialVars, prof, cfg.Strings, log); err != nil {
 		return nil, err

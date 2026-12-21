@@ -25,6 +25,7 @@ type Config struct {
 	ColourPlans    bool
 	ProfileSeconds float64
 	ProfileDemo3   bool
+	ProfileWalkers bool
 	StringsPath    string
 	InitialVars    []awvm.IVar
 	SkipIntro      *SkipSpec
@@ -35,7 +36,7 @@ type Config struct {
 // used to resolve the relative strings path.
 func ParseConfig(raw []byte, dir string) (*Config, error) {
 	cfg := &Config{
-		Dir: dir, ProfileSeconds: 400, ColourPlans: true, ProfileDemo3: true,
+		Dir: dir, ProfileSeconds: 400, ColourPlans: true, ProfileDemo3: true, ProfileWalkers: true,
 		SkipParts: map[int]int{},
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
@@ -118,6 +119,12 @@ func ParseConfig(raw []byte, dir string) (*Config, error) {
 				return nil, err
 			}
 			cfg.ProfileDemo3 = awbase.Truthy(v, true)
+		case "profile_walkers":
+			var v any
+			if err := dec.Decode(&v); err != nil {
+				return nil, err
+			}
+			cfg.ProfileWalkers = awbase.Truthy(v, true)
 		case "strings":
 			var v string
 			if err := dec.Decode(&v); err != nil {
