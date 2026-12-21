@@ -13,6 +13,9 @@ bank0*
 
 # Local build scratch
 /gen/
+/runtime/
+/src/gen/
+/.worktrees/
 /awnes
 /awnes.exe
 .DS_Store
