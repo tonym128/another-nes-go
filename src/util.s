@@ -1960,6 +1960,480 @@ util_sfx_frame:
 util_fill_fast:
     .include "gen/fillfast.inc"
 
+; the front page's tile palette map gets the 4 KB CHR bank the upload writes
+; to (the hidden pattern table), so chunk 4 can copy it to ExRAM as it is
+util_set_tile_banks:
+    lda front
+    sta sh6
+    sta MMC5_BANK6
+    lda shown_pt
+    eor #1
+    sta tmp0
+    ldx #59                 ; four quarters of the map at once
+@l:
+    lda TILEPAL,x
+    and #$C0
+    ora tmp0
+    sta TILEPAL,x
+    lda TILEPAL+60,x
+    and #$C0
+    ora tmp0
+    sta TILEPAL+60,x
+    lda TILEPAL+120,x
+    and #$C0
+    ora tmp0
+    sta TILEPAL+120,x
+    lda TILEPAL+180,x
+    and #$C0
+    ora tmp0
+    sta TILEPAL+180,x
+    dex
+    bpl @l
+    jmp map_work
+
+; NES colours of palette pal_req -> pal_next (shown at the flip)
+util_load_palette:
+    jsr map_pal
+    lda pal_req             ; block: plans, then 32 palettes x 16 colours at +32
+    and #31
+    sta pal_idx             ; the palette on screen from this flip
+    sta ptr0+1
+    lda #0
+    lsr ptr0+1
+    ror a
+    lsr ptr0+1
+    ror a
+    lsr ptr0+1
+    ror a
+    lsr ptr0+1
+    ror a                   ; ptr0+1:A = palette x 16
+    clc
+    adc #32
+    bcc @a
+    inc ptr0+1
+@a:
+    clc
+    adc pal_lo
+    sta ptr0
+    lda ptr0+1
+    adc pal_hi
+    sta ptr0+1
+    ldy #15
+@c:
+    lda (ptr0),y
+    sta pal_next,y
+    dey
+    bpl @c
+    lda #$FF
+    sta pal_req
+    lda #1
+    sta pal_pend
+    rts
+
+; op_display pacing: returns C=1 to show this frame, C=0 to drop it
+util_display_pace:
+    lda #0
+    sta var_lo+VAR_COUNTER
+    sta var_hi+VAR_COUNTER
+    lda var_lo+VAR_PAUSE
+    bne @paced
+    lda nmi_count
+    sta deadline
+    jmp @shownow
+@paced:
+    cmp #80
+    bcc @pc
+    lda #80
+@pc:
+    sta tmp0
+    asl a
+    asl a
+    clc
+    adc tmp0
+    sta tmp0
+    lda #0
+    rol a
+    sta tmp1
+    lda tmp0
+    clc
+    adc dfrac
+    sta tmp0
+    bcc @pf
+    inc tmp1
+@pf:
+    and #3
+    sta dfrac
+    lsr tmp1
+    ror tmp0
+    lsr tmp1
+    ror tmp0
+    lda deadline
+    clc
+    adc tmp0
+    sta deadline
+@early:
+    lda deadline
+    sec
+    sbc nmi_count
+    beq @due
+    bpl @early
+    cmp #$C4
+    bcs @due
+    lda nmi_count
+    sta deadline
+@due:
+    lda pace_off
+    bne @shownow
+    lda drops
+    cmp #MAX_DROPS
+    bcs @shownow
+    lda up_state
+    ora flip_pend
+    bne @drop
+    lda deadline
+    cmp nmi_count
+    bne @drop
+    beq @shownow
+@drop:
+    inc drops
+    clc
+    rts
+@shownow:
+    lda #0
+    sta drops
+    sec
+    rts
+
+; op_display post-idle preparation (runs once per displayed frame inside util bank)
+util_display_prep:
+    lda pal_req
+    cmp #$FF
+    beq @nopal
+    jsr util_load_palette
+@nopal:
+    ; check subtitle on front page
+    ldx front
+    lda psub_lo,x
+    cmp cur_sub
+    bne @snew
+    lda psub_hi,x
+    cmp cur_sub+1
+    bne @snew
+    cmp #$FF
+    beq @sdone
+    lda psub_x,x
+    cmp cur_sub+2
+    bne @snew
+    lda psub_y,x
+    cmp cur_sub+3
+    bne @snew
+    lda psub_c,x
+    cmp cur_sub+4
+    beq @sdone
+@snew:
+    lda psub_lo,x
+    sta cur_sub
+    lda psub_hi,x
+    sta cur_sub+1
+    lda psub_x,x
+    sta cur_sub+2
+    lda psub_y,x
+    sta cur_sub+3
+    lda psub_c,x
+    sta cur_sub+4
+    lda cur_sub+1
+    cmp #$FF
+    bne @sbuild
+    lda #0
+    sta spr_next
+    beq @sdone
+@sbuild:
+    jsr util_build_sub
+    jsr map_work
+    lda #1
+    sta sub_pend
+    sta spr_next
+@sdone:
+    jsr util_set_tile_banks
+    lda shown_pt
+    eor #1
+    tax
+    lda hsrc,x
+    cmp front
+    beq @same2
+    lda #$FF
+    ldy #5
+@fa:
+    sta up_chunks,y
+    dey
+    bpl @fa
+    bmi @rows
+@same2:
+    ldy #0
+    cpx #0
+    beq @cp
+    ldy #6
+@cp:
+    ldx #0
+@cpl:
+    lda hchg,y
+    sta up_chunks,x
+    iny
+    inx
+    cpx #6
+    bne @cpl
+    lda shown_pt
+    eor #1
+    tax
+@rows:
+    lda front
+    sta hsrc,x
+    ldy #0
+    cpx #0
+    beq @zh
+    ldy #6
+@zh:
+    lda #0
+    ldx #5
+@zl:
+    sta hchg,y
+    iny
+    dex
+    bpl @zl
+    sta up_next
+    lda front
+    sta up_page
+    lda #1
+    sta up_state
+    rts
+
+; joypad -> the engine's input variables (called from fixed read_input stub)
+util_read_input:
+    lda #0
+    sta tmp0
+    ldx #0
+    ldy #0
+    lda joy
+    and #$01
+    beq @nr
+    ldx #1
+    lda tmp0
+    ora #1
+    sta tmp0
+@nr:
+    lda joy
+    and #$02
+    beq @nl
+    ldx #$FF
+    lda tmp0
+    ora #2
+    sta tmp0
+@nl:
+    lda joy
+    and #$04
+    beq @nd
+    ldy #1
+    lda tmp0
+    ora #4
+    sta tmp0
+@nd:
+    lda joy
+    and #$48
+    beq @nu
+    ldy #$FF
+@nu:
+    stx var_lo+VAR_LEFTRIGHT
+    txa
+    jsr sext
+    sta var_hi+VAR_LEFTRIGHT
+    sty var_lo+VAR_UPDOWN
+    sty var_lo+VAR_JUMPDOWN
+    tya
+    jsr sext
+    sta var_hi+VAR_UPDOWN
+    sta var_hi+VAR_JUMPDOWN
+    cpy #$FF
+    bne @nj
+    lda tmp0
+    ora #8
+    sta tmp0
+@nj:
+    lda tmp0
+    sta var_lo+VAR_POSMASK
+    lda #0
+    sta var_hi+VAR_POSMASK
+    sta var_hi+VAR_ACTION
+    sta var_hi+VAR_ACTMASK
+    sta var_lo+VAR_ACTION
+    lda joy
+    and #$80
+    beq @na
+    lda #1
+    sta var_lo+VAR_ACTION
+    lda tmp0
+    ora #$80
+    sta tmp0
+@na:
+    lda tmp0
+    sta var_lo+VAR_ACTMASK
+    rts
+
+; colour index (0-15) in A (or tmp2) -> plane bytes, c_fast (0..3 or $80), cpal, cnx.
+; Position-independent so fill_polygon can call it directly at UTIL_A ($A000)!
+util_color_planes_t2:
+    lda tmp2
+util_color_planes:
+    sta cp_key
+    tax
+    lda lut,x
+    and #$C0
+    sta cpal
+    lda lut,x
+    and #3
+    sta cpa
+    lda lut2,x
+    sta cpb
+    lda #0
+    sta c0
+    sta c1
+    sta co0
+    sta co1
+    lda cpa
+    lsr a
+    bcc @a0
+    lda c0
+    ora #$AA
+    sta c0
+    lda co0
+    ora #$55
+    sta co0
+@a0:
+    lda cpa
+    and #2
+    beq @a1
+    lda c1
+    ora #$AA
+    sta c1
+    lda co1
+    ora #$55
+    sta co1
+@a1:
+    lda cpb
+    lsr a
+    bcc @b0
+    lda c0
+    ora #$55
+    sta c0
+    lda co0
+    ora #$AA
+    sta co0
+@b0:
+    lda cpb
+    and #2
+    beq @b1
+    lda c1
+    ora #$55
+    sta c1
+    lda co1
+    ora #$AA
+    sta co1
+@b1:
+    lda c0
+    sta ce0
+    lda c1
+    sta ce1
+    lda cpa
+    cmp cpb
+    beq @cf_ok
+    lda #$80
+@cf_ok:
+    sta c_fast
+    txa
+    asl a
+    asl a
+    tax
+    lda lnext,x
+    sta cnx
+    lda lnext+1,x
+    sta cnx+1
+    lda lnext+2,x
+    sta cnx+2
+    lda lnext+3,x
+    sta cnx+3
+    ldx #0
+    lda cnx
+    cmp cnx+1
+    bne @diff
+    cmp cnx+2
+    bne @diff
+    cmp cnx+3
+    bne @diff
+    inx
+@diff:
+    stx cnx_same
+    rts
+
+; tile palettes for a solid span on line 2 or 6 of its tile row (tpp set).
+; Position-independent so core.s calls it directly at UTIL_A ($A000).
+util_span_tpal:
+    lda tx1
+    cmp tx2
+    bne @wide
+    lda txt_any
+    bne @one
+    lda sx2
+    sec
+    sbc sx1
+    cmp #3
+    bcc @none
+@one:
+    ldy tx1
+    sty tmp0
+    bpl @go                 ; relative (position-independent at UTIL_A)
+@wide:
+    ldy tx1
+    lda sx1
+    and #7
+    cmp #5
+    bcc @l
+    iny
+@l:
+    ldx tx2
+    lda sx2
+    and #7
+    cmp #3
+    bcs @r
+    dex
+@r:
+    stx tmp0
+    cpy tmp0
+    beq @go
+    bcs @none
+@go:
+    lda cnx_same
+    beq @each
+    lda cnx
+@ps:
+    sta (tpp),y
+    cpy tmp0
+    iny
+    bcc @ps
+    rts
+@each:
+    lda (tpp),y
+    asl a
+    rol a
+    rol a
+    and #3
+    tax
+    lda cnx,x
+    sta (tpp),y
+    cpy tmp0
+    iny
+    bcc @each
+@none:
+    rts
+
 ; ---------------------------------------------------------------- bitmaps
 ; tmp2 = resource number. Converted bitmaps are pages already: copy to page 0.
 util_load_bitmap:
@@ -2469,6 +2943,91 @@ util_draw_string:
     adc #4
     sta txt_x
     jmp @ch
+
+; lines dmin..dmax of the page at $6000 were drawn on: merge rchunk[rmin..rmax]
+; into pdirty[sh6] and any pattern-table half holding sh6.
+util_mark_dirty:
+    lda dmax
+    cmp dmin
+    bcc @none
+    lsr a
+    lsr a
+    lsr a
+    sta tmp3                ; rmax (0..11)
+    lda sh6
+    jsr invalidate
+    ldx sh6
+    lda page_off6,x
+    sta tmp2                ; pdirty base for this page
+    lda #0
+    sta tmp4                ; bit 0: hsrc[0]==sh6, bit 1: hsrc[1]==sh6
+    txa
+    cmp hsrc
+    bne @mh1
+    inc tmp4
+@mh1:
+    cmp hsrc+1
+    bne @mgo
+    lda tmp4
+    ora #2
+    sta tmp4
+@mgo:
+    lda dmin
+    lsr a
+    lsr a
+    lsr a
+    tay                     ; r (rmin..rmax)
+@mr:
+    lda rchunk,y
+    beq @mnx
+    sta tmp5                ; 4-bit chunk mask (1..15)
+    lda #0
+    sta rchunk,y
+    tya
+    lsr a                   ; C = y & 1, A = byte offset (0..5)
+    tax
+    lda tmp5
+    bcc @mpack
+    asl a
+    asl a
+    asl a
+    asl a
+    sta tmp5
+@mpack:
+    txa
+    clc
+    adc tmp2
+    tax
+    lda pdirty,x
+    ora tmp5
+    sta pdirty,x
+    tya
+    lsr a
+    tax
+    lda tmp4
+    and #1
+    beq @mh0s
+    lda hchg,x
+    ora tmp5
+    sta hchg,x
+@mh0s:
+    lda tmp4
+    and #2
+    beq @mnx
+    lda hchg+6,x
+    ora tmp5
+    sta hchg+6,x
+@mnx:
+    cpy tmp3
+    iny
+    bcc @mr
+    lda #$FF
+    sta dmin
+    lda #0
+    sta dmax
+@none:
+    rts
+
 
 ; 3x4 glyphs for ASCII 32-95, top three bits of each row (original design)
 font:

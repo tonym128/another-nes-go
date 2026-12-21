@@ -205,7 +205,7 @@ nmi:
     sta MMC5_BANK6
     lda #ROM|UPLOAD_BANK+3
     sta MMC5_BANKA
-    jsr $A000
+    jsr UPLOAD_ORG
     pla
     sta MMC5_BANK6
     pla
@@ -313,8 +313,8 @@ nmi:
     rti
 
 ; ================================================================ IRQ
-; Line IRQ_LINE: the window is done. Turn rendering off and copy a quarter of
-; the page being shown next into the hidden pattern table.
+; Line IRQ_LINE: the window is done. Turn rendering off and upload up to
+; UP_CHUNKS dirty 5-tile chunks (80 bytes each) into the hidden pattern table.
 irq:
     pha
     txa
@@ -324,8 +324,7 @@ irq:
     lda MMC5_IRQST          ; acknowledge
     ; No palette write here: the backdrop (palette 0, colour 0) has been
     ; black since reset, so the dots below the window show black as soon as
-    ; rendering goes off — no grey strip on the IRQ line. (Writing $3F00
-    ; mid-scanline would race the fetcher's use of v and could miss.)
+    ; rendering goes off — no grey strip on the IRQ line.
     lda #0
     sta PPUMASK
     lda up_state
@@ -338,65 +337,169 @@ irq:
     pha
     lda up_page
     sta MMC5_BANK6
-    lda #UP_ROWS            ; rows that fit before the NMI (3 for the centred window)
+    lda #UP_BUDGET          ; 27 at WIN_ROW=8: 3/new run, 2/cont chunk (chained JMP in upload0..2)
     sta up_state
-@row:
-    lda up_rows
-    ora up_rows+1
-    beq @fin
-    ldx up_next             ; lowest row still to send (rows go in order)
-@find:
-    lda up_rows
-    and rowbit_lo,x
-    bne @got
-    lda up_rows+1
-    and rowbit_hi,x
-    bne @got
-    inx
-    bne @find
-@got:
-    txa
-    clc
-    adc #1
-    sta up_next
-    lda up_rows             ; clear it
-    eor rowbit_lo,x
-    sta up_rows
-    lda up_rows+1
-    eor rowbit_hi,x
-    sta up_rows+1
-    lda row_ubank,x
-    sta MMC5_BANKA
-    lda row_uentry,x
-    sta cjmp_irq+1
-    lda #0
-    sta cjmp_irq
     lda shown_pt
     eor #1
     asl a
     asl a
     asl a
     asl a
+    pha                     ; [irq_pt] computed once per IRQ (saves ~24 cyc/row)
+    bit PPUSTATUS           ; reset $2006 latch once (rendering is off)
+@row:
+    ldx up_next             ; lowest row (0..11) still to inspect
+@find:
+    cpx #12
+    bcc @fin_no
+    jmp @fin
+@fin_no:
+    txa
+    lsr a                   ; C = row & 1, A = byte index (0..5)
+    tay
+    lda up_chunks,y
+    bcs @f_odd
+    and #$0F
+    bne @got_nib
+    inx
+    bne @find
+@f_odd:
+    lsr a
+    lsr a
+    lsr a
+    lsr a
+    bne @got_nib
+    inx
+    bne @find
+@got_nib:
+    sta irq_nib
+    stx up_next
+    lda up_state
+    cmp #3                  ; need >= 3 units (1 header + 2 chunk) to start a run
+    bcs @run_ok
+    pla
+    jmp @more
+@run_ok:
+    sec
+    sbc #1
+    lsr a                   ; max chunks affordable (1..13)
+    sta irq_ch              ; temp: max_k
+    ldx irq_nib
+    lda nib_ch0,x           ; ch0 (0..3)
+    pha                     ; [irq_pt][ch0]
+    lda nib_len,x           ; contiguous run len (1..4)
+    cmp irq_ch
+    bcc @len_ok
+    beq @len_ok
+    ; capped mid-run: clear only max_k bits starting at ch0
+    lda irq_ch
+    tay
+    sta cjmp_irq            ; temp: len
+    pla
+    tax
+    pha                     ; keep [irq_pt][ch0]
+@cap_clr:
+    lda irq_nib
+    and chunk_clr_lo,x
+    sta irq_nib
+    inx
+    dey
+    bne @cap_clr
+    jmp @have_run
+@len_ok:
+    sta cjmp_irq            ; temp: len
+    lda nib_rem,x           ; leftover non-contiguous bits
+    sta irq_nib
+@have_run:
+    lda up_next
+    lsr a                   ; C = row & 1, A = byte index (0..5)
+    tay
+    lda irq_nib
+    bcs @wr_odd
+    sta irq_ch
+    lda up_chunks,y
+    and #$F0
+    ora irq_ch
+    sta up_chunks,y
+    jmp @wr_done
+@wr_odd:
+    asl a
+    asl a
+    asl a
+    asl a
+    sta irq_ch
+    lda up_chunks,y
+    and #$0F
+    ora irq_ch
+    sta up_chunks,y
+@wr_done:
+    lda cjmp_irq            ; len (1..4)
+    asl a
+    sec                     ; subtract 2*len + 1 from up_state
+    adc #0
+    sta irq_ch
+    lda up_state
+    sec
+    sbc irq_ch
+    sta up_state
+    ldx up_next             ; current row (0..11)
+    lda irq_nib
+    bne @stay_row
+    inc up_next             ; row complete after this run
+@stay_row:
+    pla
+    tay                     ; Y = ch0 (0..3)
+    lda cjmp_irq            ; save len in irq_ch
+    sta irq_ch
+    lda row_ubank,x
+    sta MMC5_BANKA
+    tya
+    asl a
+    clc
+    adc row_uentry,x
+    adc #>UPLOAD_ORG
+    sta cjmp_irq+1
+    lda #0
+    sta cjmp_irq
+    pla                     ; irq_pt
+    pha                     ; keep [irq_pt] on stack
     ora row_ppuhi,x
-    bit PPUSTATUS
-    sta PPUADDR
+    pha
     lda row_ppulo,x
+    clc
+    adc chunk_p80,y
+    tay
+    pla
+    adc #0
     sta PPUADDR
+    sty PPUADDR
+    ldx irq_ch              ; X = len (1..4); upload chunk chain uses DEX; BEQ +3; JMP next
     jsr @go
-    dec up_state
-    bne @row
-    lda up_rows             ; budget used up: more next frame, unless done
-    ora up_rows+1
+    lda up_state
+    cmp #3
+    bcc @chk_rem
+    jmp @row
+@chk_rem:
+    pla                     ; discard [irq_pt]
+    lda up_chunks
+    ora up_chunks+1
+    ora up_chunks+2
+    ora up_chunks+3
+    ora up_chunks+4
+    ora up_chunks+5
     bne @more
+    beq @fin_popped
 @fin:
-    lda sub_pend            ; subtitle tiles go with the last pass
+    pla                     ; discard [irq_pt]
+@fin_popped:
+    lda sub_pend            ; subtitle tiles (128 B ≈ 2.3 chunks) go with the last pass
     beq @flip
-    lda up_state            ; no time left in this one: next frame
-    beq @more
+    lda up_state
+    cmp #7                  ; need ~7 units (~1,770 cyc >= 1,664 cyc) for subtitle tiles
+    bcc @more
     lda #0
     sta sub_pend
     sta MMC5_BANK6          ; page 0's bank holds them
-    bit PPUSTATUS
     lda #>($1000+SUB_TILE*16)
     sta PPUADDR
     lda #<($1000+SUB_TILE*16)
@@ -431,48 +534,46 @@ irq:
 @go:
     jmp (cjmp_irq)
 
-; per tile row: upload bank, entry page, and its offset in a pattern table
+; per tile row: upload bank, entry high-byte offset from UPLOAD_ORG, and PPU offset
 row_ubank:  .byte ROM|UPLOAD_BANK, ROM|UPLOAD_BANK, ROM|UPLOAD_BANK, ROM|UPLOAD_BANK
             .byte ROM|UPLOAD_BANK+1, ROM|UPLOAD_BANK+1, ROM|UPLOAD_BANK+1, ROM|UPLOAD_BANK+1
             .byte ROM|UPLOAD_BANK+2, ROM|UPLOAD_BANK+2, ROM|UPLOAD_BANK+2, ROM|UPLOAD_BANK+2
-row_uentry: .byte $A0, $A8, $B0, $B8, $A0, $A8, $B0, $B8, $A0, $A8, $B0, $B8
+row_uentry: .byte $00, $08, $10, $18, $00, $08, $10, $18, $00, $08, $10, $18
 row_ppulo:  .byte <0, <320, <640, <960, <1280, <1600, <1920, <2240, <2560, <2880, <3200, <3520
 row_ppuhi:  .byte >0, >320, >640, >960, >1280, >1600, >1920, >2240, >2560, >2880, >3200, >3520
+chunk_p80:  .byte 0, 80, 160, 240
+nib_ch0:    .byte 0, 0, 1, 0, 2, 0, 1, 0, 3, 0, 1, 0, 2, 0, 1, 0
+nib_len:    .byte 0, 1, 1, 2, 1, 1, 2, 3, 1, 1, 1, 2, 2, 1, 3, 4
+nib_rem:    .byte 0, 0, 0, 0, 0, 4, 0, 0, 0, 8, 8, 8, 0,12, 0, 0
+chunk_clr_lo: .byte $FE, $FD, $FB, $F7
 
-; A = page, hr = tile rows of it that changed: halves holding that page must
-; send those rows again next time
-touch_rows:
+; A = page: every chunk of every row changed (halves holding that page resend all)
+touch_all:
     cmp hsrc
     bne @h1
     pha
-    lda hchg_lo
-    ora hr
-    sta hchg_lo
-    lda hchg_hi
-    ora hr+1
-    sta hchg_hi
+    lda #$FF
+    sta hchg
+    sta hchg+1
+    sta hchg+2
+    sta hchg+3
+    sta hchg+4
+    sta hchg+5
     pla
 @h1:
     cmp hsrc+1
     bne @r
     pha
-    lda hchg_lo+1
-    ora hr
-    sta hchg_lo+1
-    lda hchg_hi+1
-    ora hr+1
-    sta hchg_hi+1
+    lda #$FF
+    sta hchg+6
+    sta hchg+7
+    sta hchg+8
+    sta hchg+9
+    sta hchg+10
+    sta hchg+11
     pla
 @r:
     rts
-touch_all:                  ; A = page, every row changed
-    pha
-    lda #$FF
-    sta hr
-    lda #$0F
-    sta hr+1
-    pla
-    jmp touch_rows
 
 ; ================================================================ banks
 map_code_banks:             ; code_cur at $8000, code_cur+1 at $A000
@@ -633,79 +734,13 @@ vm_frame:
 @vf:
     rts
 
-; joypad -> the engine's input variables
-; NOTE: the NMI shift-in builds `joy` with the pad bits reversed (it rotates
-; the LSB-first pad reads in through bit 0): joy bit0 = Right, 1 = Left,
-; 2 = Down, 3 = Up, 6 = B, 7 = A. The masks below match that layout.
+; joypad -> the engine's input variables (body lives in util bank; keep entry label for harness)
 read_input:
-    lda #0
-    sta tmp0                ; mask
-    ldx #0                  ; left/right
-    ldy #0                  ; up/down
-    lda joy
-    and #$01                ; right
-    beq @nr
-    ldx #1
-    lda tmp0
-    ora #1
-    sta tmp0
-@nr:
-    lda joy
-    and #$02                ; left
-    beq @nl
-    ldx #$FF
-    lda tmp0
-    ora #2
-    sta tmp0
-@nl:
-    lda joy
-    and #$04                ; down
-    beq @nd
-    ldy #1
-    lda tmp0
-    ora #4
-    sta tmp0
-@nd:
-    lda joy
-    and #$48                ; up, or B as jump
-    beq @nu
-    ldy #$FF
-@nu:
-    stx var_lo+VAR_LEFTRIGHT
-    txa
-    jsr sext
-    sta var_hi+VAR_LEFTRIGHT
-    sty var_lo+VAR_UPDOWN
-    sty var_lo+VAR_JUMPDOWN
-    tya
-    jsr sext
-    sta var_hi+VAR_UPDOWN
-    sta var_hi+VAR_JUMPDOWN
-    cpy #$FF
-    bne @nj
-    lda tmp0
-    ora #8
-    sta tmp0
-@nj:
-    lda tmp0
-    sta var_lo+VAR_POSMASK
-    lda #0
-    sta var_hi+VAR_POSMASK
-    sta var_hi+VAR_ACTION
-    sta var_hi+VAR_ACTMASK
-    sta var_lo+VAR_ACTION
-    lda joy
-    and #$80                ; A = action
-    beq @na
-    lda #1
-    sta var_lo+VAR_ACTION
-    lda tmp0
-    ora #$80
-    sta tmp0
-@na:
-    lda tmp0
-    sta var_lo+VAR_ACTMASK
-    rts
+    lda #<util_read_input
+    sta vecjmp
+    lda #>util_read_input
+    sta vecjmp+1
+    jmp call_util
 
 sext:                       ; A -> $00 or $FF by its sign
     and #$80
@@ -1239,7 +1274,7 @@ op_fillpage:
     pha
     jsr page0_write         ; page 0 is never deferred (this may draw pages
     pla                     ; that wait on it, so the colour comes after)
-    jsr color_planes
+    jsr color_planes_ext
     lda #$FF
     sta psub_hi
     lda #0
@@ -1373,79 +1408,14 @@ op_display:
     jsr resolve_page
     sta front
 @show:
-    lda #0
-    sta var_lo+VAR_COUNTER
-    sta var_hi+VAR_COUNTER
-    ; Real-time pacing: VM ticks keep to VAR_PAUSE x 20 ms on the clock
-    ; (5 quarter frames per slice). A tick that runs late isn't shown: its
-    ; page is never drawn, so the next ticks catch up. Every MAX_DROPS
-    ; dropped frames one is shown regardless. VAR_PAUSE 0 means "as fast as
-    ; drawing goes", so every frame is shown, as before.
-    lda var_lo+VAR_PAUSE
-    bne @paced
-    lda nmi_count
-    sta deadline
-    jmp @shownow
-@paced:
-    cmp #80
-    bcc @pc
-    lda #80
-@pc:
-    sta tmp0
-    asl a
-    asl a
-    clc
-    adc tmp0                ; x5, up to 400: carry is bit 8
-    sta tmp0
-    lda #0
-    rol a
-    sta tmp1
-    lda tmp0
-    clc
-    adc dfrac
-    sta tmp0
-    bcc @pf
-    inc tmp1
-@pf:
-    and #3
-    sta dfrac
-    lsr tmp1
-    ror tmp0
-    lsr tmp1
-    ror tmp0
-    lda deadline
-    clc
-    adc tmp0
-    sta deadline
-@early:
-    lda deadline            ; wait while the tick is early
-    sec
-    sbc nmi_count
-    beq @due
-    bpl @early
-    cmp #$C4                ; over 60 frames behind (a load, say): start afresh
-    bcs @due
-    lda nmi_count
-    sta deadline
-@due:
-    lda pace_off
-    bne @shownow
-    lda drops
-    cmp #MAX_DROPS
+    lda #<util_display_pace
+    sta vecjmp
+    lda #>util_display_pace
+    sta vecjmp+1
+    jsr call_util
     bcs @shownow
-    lda up_state            ; still sending the last frame: drop this one
-    ora flip_pend
-    bne @drop
-    lda deadline            ; behind the clock: drop this one
-    cmp nmi_count
-    bne @drop
-    beq @shownow
-@drop:
-    inc drops
     rts
 @shownow:
-    lda #0
-    sta drops
     lda front               ; drawing it while the last frame is still being
     cmp up_page             ; sent is fine, unless it is that same page
     bne @draw
@@ -1460,125 +1430,11 @@ op_display:
     lda up_state            ; wait for the last frame to finish sending
     ora flip_pend
     bne @idle
-    ; new palette: shown with this page
-    lda pal_req
-    cmp #$FF
-    beq @nopal
-    jsr load_palette
-@nopal:
-    jsr show_sub
-    jsr set_tile_banks
-    ; only the rows that changed since this page was last sent to the hidden
-    ; pattern table half (all of them if it last held another page)
-    lda shown_pt
-    eor #1
-    tax
-    lda hsrc,x
-    cmp front
-    beq @same2
-    lda #$FF
-    sta up_rows
-    lda #$0F
-    sta up_rows+1
-    bne @rows
-@same2:
-    lda hchg_lo,x
-    sta up_rows
-    lda hchg_hi,x
-    sta up_rows+1
-@rows:
-    lda front
-    sta hsrc,x
-    lda #0
-    sta hchg_lo,x
-    sta hchg_hi,x
-    sta up_next
-    lda front
-    sta up_page
-    lda #1
-    sta up_state
-    rts
-
-; the front page's subtitle: if it isn't the one in OAM, build it for the flip
-show_sub:
-    ldx front
-    lda psub_lo,x
-    cmp cur_sub
-    bne @new
-    lda psub_hi,x
-    cmp cur_sub+1
-    bne @new
-    cmp #$FF
-    beq @same
-    lda psub_x,x
-    cmp cur_sub+2
-    bne @new
-    lda psub_y,x
-    cmp cur_sub+3
-    bne @new
-    lda psub_c,x
-    cmp cur_sub+4
-    beq @same
-@new:
-    lda psub_lo,x
-    sta cur_sub
-    lda psub_hi,x
-    sta cur_sub+1
-    lda psub_x,x
-    sta cur_sub+2
-    lda psub_y,x
-    sta cur_sub+3
-    lda psub_c,x
-    sta cur_sub+4
-    lda cur_sub+1
-    cmp #$FF
-    bne @build
-    lda #0                  ; no subtitle: sprites off at the flip
-    sta spr_next
-    rts
-@build:
-    lda #<util_build_sub
+    lda #<util_display_prep
     sta vecjmp
-    lda #>util_build_sub
+    lda #>util_display_prep
     sta vecjmp+1
-    jsr call_util
-    jsr map_work
-    lda #1
-    sta sub_pend
-    sta spr_next
-@same:
-    rts
-
-; the front page's tile palette map gets the 4 KB CHR bank the upload writes
-; to (the hidden pattern table), so chunk 4 can copy it to ExRAM as it is
-set_tile_banks:
-    lda front
-    sta sh6
-    sta MMC5_BANK6
-    lda shown_pt
-    eor #1
-    sta tmp0
-    ldx #59                 ; four quarters of the map at once
-@l:
-    lda TILEPAL,x
-    and #$C0
-    ora tmp0
-    sta TILEPAL,x
-    lda TILEPAL+60,x
-    and #$C0
-    ora tmp0
-    sta TILEPAL+60,x
-    lda TILEPAL+120,x
-    and #$C0
-    ora tmp0
-    sta TILEPAL+120,x
-    lda TILEPAL+180,x
-    and #$C0
-    ora tmp0
-    sta TILEPAL+180,x
-    dex
-    bpl @l
-    jmp map_work
+    jmp call_util
 
 ; ================================================================ deferred pages
 ; Draws onto pages 1-3 are kept as 10-byte records at $7000 in the page's own
@@ -1726,7 +1582,11 @@ exec_xrec:
     lda #>util_draw_string
     sta vecjmp+1
     jsr call_util
-    jmp mark_dirty
+    lda #<util_mark_dirty
+    sta vecjmp
+    lda #>util_mark_dirty
+    sta vecjmp+1
+    jmp call_util
 
 ; A = page: draw its deferred fill or copy and its records, now
 materialize:
@@ -1763,7 +1623,7 @@ materialize:
     jsr ensure_plan         ; the shapes drawn over it
     ldx mat_p
     lda pfa,x
-    jsr color_planes
+    jsr color_planes_ext
     ldx mat_p
     lda #0
     sta pkind,x
@@ -1883,45 +1743,6 @@ before_write:
     sbc #1
     bpl @l
     pla
-    rts
-
-; NES colours of palette pal_req -> pal_next (shown at the flip)
-load_palette:
-    jsr map_pal
-    lda pal_req             ; block: plans, then 32 palettes x 16 colours at +32
-    and #31
-    sta pal_idx             ; the palette on screen from this flip
-    sta ptr0+1
-    lda #0
-    lsr ptr0+1
-    ror a
-    lsr ptr0+1
-    ror a
-    lsr ptr0+1
-    ror a
-    lsr ptr0+1
-    ror a                   ; ptr0+1:A = palette x 16
-    clc
-    adc #32
-    bcc @a
-    inc ptr0+1
-@a:
-    clc
-    adc pal_lo
-    sta ptr0
-    lda ptr0+1
-    adc pal_hi
-    sta ptr0+1
-    ldy #15
-@c:
-    lda (ptr0),y
-    sta pal_next,y
-    dey
-    bpl @c
-    lda #$FF
-    sta pal_req
-    lda #1
-    sta pal_pend
     rts
 
 op_string:
@@ -2172,7 +1993,10 @@ draw_at:
     lda #$FF
     sta color
     jsr draw_shape
-    jsr mark_dirty
+    lda #ROM|UTIL_BANK      ; util_mark_dirty runs at $A000 (+UTIL_A)
+    sta shA
+    sta MMC5_BANKA
+    jsr util_mark_dirty+UTIL_A
     lda sh8                 ; a copy-from-page-0 fill may have left RAM at $8000
     and #$80
     bne @a
@@ -2728,6 +2552,9 @@ fill_polygon:
     cpx nv
     bne @vert
 @colour:
+    lda #ROM|UTIL_BANK      ; color_planes & rasteriser tables at $A000 while drawing
+    sta shA
+    sta MMC5_BANKA
     lda color
     cmp #$10
     beq @blend
@@ -2745,7 +2572,7 @@ fill_polygon:
 @copy:
     lda work_page
     bne @cp
-    rts                     ; copying page 0 onto itself does nothing
+    jmp @poly_done          ; copying page 0 onto itself does nothing
 @cp:
     lda #0                  ; page 0 at $8000 while this polygon fills
     sta sh8
@@ -2768,35 +2595,27 @@ fill_polygon:
     lda ptx+1               ; x/2
     cmp #$80
     ror a
-    bne @off
+    bne @poly_done
     lda ptx
     ror a
     sta sx1
     sta sx2
     cmp #SCR_W
-    bcs @off
+    bcs @poly_done
     lda pty
     sta tmp0
     lda pty+1
     sta tmp1
     jsr scale_y
     lda tmp1
-    bne @off
+    bne @poly_done
     lda tmp0
     cmp #SCR_H
-    bcs @off
+    bcs @poly_done
     sta spy
-    lda #ROM|UTIL_BANK      ; rasteriser tables at $A000 while drawing
-    sta shA
-    sta MMC5_BANKA
     jsr span
     jmp @poly_done
-@off:
-    rts
 @strip:
-    lda #ROM|UTIL_BANK      ; rasteriser tables at $A000 while drawing
-    sta shA
-    sta MMC5_BANKA
     jsr quad_strip
 @poly_done:
     lda pbank
@@ -2805,100 +2624,36 @@ fill_polygon:
     sta MMC5_BANKA
     rts
 
-; colour index (0-15) -> c0/c1 plane bytes from the part's LUT
-color_planes:               ; colour index (0-15) -> plane bytes (even lines c0/c1,
-    and #$0F                ; odd lines co0/co1: a checkerboard of the colour's two
-    cmp cp_key              ; indices when the converter dithers it) and cpal
+; colour index (0-15) -> c0/c1 plane bytes from the part's LUT (util bank at $A000)
+color_planes:
+    and #$0F
+    cmp cp_key
     bne @new
-    lda ce0                 ; same colour, same plan as last time: all is set
+    lda ce0
     sta c0
     lda ce1
     sta c1
     rts
 @new:
-    sta cp_key
-    tax
-    lda lut,x
-    and #$C0
-    sta cpal
-    lda lut,x
-    and #3
-    sta cpa                ; index on even pixels of even lines
-    lda lut2,x
-    sta cpb                ; the other index
-    lda #0
+    jmp util_color_planes+UTIL_A
+
+; same as color_planes, callable when util bank is not mapped at $A000
+color_planes_ext:
+    and #$0F
+    cmp cp_key
+    bne @new
+    lda ce0
     sta c0
+    lda ce1
     sta c1
-    sta co0
-    sta co1
-    lda cpa
-    lsr a
-    bcc @a0
-    lda c0
-    ora #$AA
-    sta c0
-    lda co0
-    ora #$55
-    sta co0
-@a0:
-    lda cpa
-    and #2
-    beq @a1
-    lda c1
-    ora #$AA
-    sta c1
-    lda co1
-    ora #$55
-    sta co1
-@a1:
-    lda cpb
-    lsr a
-    bcc @b0
-    lda c0
-    ora #$55
-    sta c0
-    lda co0
-    ora #$AA
-    sta co0
-@b0:
-    lda cpb
-    and #2
-    beq @b1
-    lda c1
-    ora #$55
-    sta c1
-    lda co1
-    ora #$AA
-    sta co1
-@b1:
-    lda c0
-    sta ce0
-    lda c1
-    sta ce1
-    txa                     ; the palette a tile takes when this colour
-    asl a                   ; crosses it, per palette the tile has now
-    asl a
-    tax
-    lda lnext,x
-    sta cnx
-    lda lnext+1,x
-    sta cnx+1
-    lda lnext+2,x
-    sta cnx+2
-    lda lnext+3,x
-    sta cnx+3
-    ldx #0
-    lda cnx
-    cmp cnx+1
-    bne @diff
-    cmp cnx+2
-    bne @diff
-    cmp cnx+3
-    bne @diff
-    inx
-@diff:
-    stx cnx_same
     rts
+@new:
+    sta tmp2
+    lda #<util_color_planes_t2
+    sta vecjmp
+    lda #>util_color_planes_t2
+    sta vecjmp+1
+    jmp call_util
 
 ; tmp0/tmp1 (signed VM y) -> tmp0/tmp1 = y * 123 / 256 (VM 200 lines -> 96)
 scale_y:
@@ -2966,18 +2721,18 @@ quad_strip:
     bvc @nv1
     eor #$80
 @nv1:
-    bpl @slice
+    bpl quad_slice
     lda vy_lo,x
     sta yrow
     lda vy_hi,x
     sta yrow+1
-@slice:
+quad_slice:
     lda nv
     sec
     sbc #2
     sta nv
     bne @go
-    jmp @done
+    jmp quad_done
 @go:
     ; right edge: v[qi] -> v[qi+1], left edge: v[qj] -> v[qj-1]
     ldx qi
@@ -2996,7 +2751,7 @@ quad_strip:
     lda hh
     ora hh+1
     bne @tall
-    jmp @nexts
+    jmp quad_nexts
 @tall:
     ; skip the slice if it ends above the screen
     clc
@@ -3016,7 +2771,7 @@ quad_strip:
     lda yrow+1
     adc hh+1
     sta yrow+1
-    jmp @nexts
+    jmp quad_nexts
 @vis:
     ; right edge start and step
     ldx qi
@@ -3078,7 +2833,7 @@ quad_strip:
     lda hh
     ora hh+1
     bne @row
-    jmp @nexts
+    jmp quad_nexts
 @ret:
     rts
 @onscr:
@@ -3108,49 +2863,91 @@ quad_strip:
     lda hh+1
     sbc #0
     sta hh+1
-@line:
-    ; left and right edge at this row, in order, clipped to 0-159
+    ; hoist dmin/dmax update: once per slice instead of once per scanline
+    lda spy
+    cmp dmin
+    bcs @dm1
+    sta dmin
+@dm1:
+    clc
+    adc rcnt
+    sbc #0                  ; carry clear: A = spy + rcnt - 1
+    cmp dmax
+    bcc @dm2
+    sta dmax
+@dm2:
+    ; Fast Path 1: vertical edges (sl == 0 && sr == 0) — constant sx1/sx2 for slice
+    lda sl
+    ora sl+1
+    ora sl+2
+    ora sr
+    ora sr+1
+    ora sr+2
+    bne @not_rect
+    jmp slice_rect
+@not_rect:
+    ; Fast Path 2: on-screen non-crossing trapezoid (rcnt >= 3)
+    lda rcnt
+    cmp #3
+    bcc @line
+    jsr check_onscr
+    bcc @line
+    lda mode
+    bne @onscr_gen
+    lda c_fast
+    bmi @onscr_gen
+@onscr_fast:
+    lda xl+1
+    sta sx1
     lda xr+1
-    cmp xl+1
-    lda xr+2
-    sbc xl+2
-    bvc @o1
-    eor #$80
-@o1:
-    bmi @sw
-    lda xr+2                ; xr is the right end
-    bmi @lstep              ; right end < 0: nothing on screen
-    sta tmp3
-    ldy xr+1
-    ldx xl+1
-    lda xl+2
-    jmp @clip
-@sw:
-    lda xl+2                ; xl is the right end
-    bmi @lstep
-    sta tmp3
-    ldy xl+1
-    ldx xr+1
-    lda xr+2
-@clip:                      ; left A:X, right tmp3:Y
-    beq @lok
-    bpl @lstep              ; left >= 256
-    ldx #0                  ; left < 0
-    beq @lset
-@lok:
-    cpx #SCR_W
-    bcs @lstep
-@lset:
-    stx sx1
-    lda tmp3
-    bne @rmax
-    cpy #SCR_W
-    bcc @rset
-@rmax:
-    ldy #SCR_W-1
-@rset:
-    sty sx2
-    jsr span
+    sta sx2
+    jsr span_solid_fast
+    clc
+    lda xl
+    adc sl
+    sta xl
+    lda xl+1
+    adc sl+1
+    sta xl+1
+    clc
+    lda xr
+    adc sr
+    sta xr
+    lda xr+1
+    adc sr+1
+    sta xr+1
+    inc spy
+    dec rcnt
+    bne @onscr_fast
+    jmp quad_slice_end
+@onscr_gen:
+    lda xl+1
+    sta sx1
+    lda xr+1
+    sta sx2
+    jsr span_nomark
+    clc
+    lda xl
+    adc sl
+    sta xl
+    lda xl+1
+    adc sl+1
+    sta xl+1
+    clc
+    lda xr
+    adc sr
+    sta xr
+    lda xr+1
+    adc sr+1
+    sta xr+1
+    inc spy
+    dec rcnt
+    bne @onscr_gen
+    jmp quad_slice_end
+@line:
+    jsr clip_edges
+    bcc @lstep
+    jsr span_nomark
 @lstep:
     clc
     lda xl
@@ -3175,18 +2972,333 @@ quad_strip:
     inc spy
     dec rcnt
     bne @line
+quad_slice_end:
     lda hh                  ; rows left: the slice runs off the bottom
     ora hh+1
-    bne @done
-@nexts:
+    bne quad_done
+quad_nexts:
     inc qi
     dec qj
-    jmp @slice
-@done:
+    jmp quad_slice
+quad_done:
+    rts
+
+; Order and clip xl/xr to [0, SCR_W-1] -> sx1/sx2, C=1 if visible.
+clip_edges:
+    lda xr+1
+    cmp xl+1
+    lda xr+2
+    sbc xl+2
+    bvc @o1
+    eor #$80
+@o1:
+    bmi @sw
+    lda xr+2
+    bmi @off
+    sta tmp3
+    ldy xr+1
+    ldx xl+1
+    lda xl+2
+    jmp @clip
+@sw:
+    lda xl+2
+    bmi @off
+    sta tmp3
+    ldy xl+1
+    ldx xr+1
+    lda xr+2
+@clip:
+    beq @lok
+    bpl @off
+    ldx #0
+    beq @lset
+@lok:
+    cpx #SCR_W
+    bcs @off
+@lset:
+    stx sx1
+    lda tmp3
+    bne @rmax
+    cpy #SCR_W
+    bcc @rset
+@rmax:
+    ldy #SCR_W-1
+@rset:
+    sty sx2
+    sec
+    rts
+@off:
+    clc
+    rts
+
+; Axis-aligned vertical-edge slice (sl == 0 && sr == 0): clip once, skip per-line stepping.
+slice_rect:
+    jsr clip_edges
+    bcc @slice_off
+    lda mode
+    bne @rect_gen
+    lda c_fast
+    bpl @rect_solid
+@rect_gen:
+    jsr span_nomark
+    inc spy
+    dec rcnt
+    bne @rect_gen
+@slice_off:
+    jmp quad_slice_end
+@rect_solid:
+    ldx sx1
+    lda lmask_x+UTIL_A,x
+    sta lmask
+    lda tile_x+UTIL_A,x
+    sta tx1
+    ldx sx2
+    lda rmask_x+UTIL_A,x
+    sta rmask
+    lda tile_x+UTIL_A,x
+    sta tx2
+    ; mark dirty chunks once for all tile rows covered by [spy .. spy+rcnt-1]
+    ldx tx1
+    lda c_lo_x+UTIL_A,x
+    ldx tx2
+    and c_hi_x+UTIL_A,x
+    sta tmp2                ; chunk bitmask for this rectangle
+    lda spy
+    clc
+    adc rcnt
+    sbc #0                  ; spy + rcnt - 1
+    lsr a
+    lsr a
+    lsr a
+    sta tmp3                ; rmax
+    lda spy
+    lsr a
+    lsr a
+    lsr a
+    tax
+@rdirty:
+    lda rchunk,x
+    ora tmp2
+    sta rchunk,x
+    cpx tmp3
+    inx
+    bcc @rdirty
+    ; compute starting row pointer p0
+    ldx spy
+    lda row_lo,x
+    sta p0
+    lda row_hi,x
+    sta p0+1
+    lda tx1
+    cmp tx2
+    beq @rect_one
+    jmp @rect_multi
+@rect_one:
+    ; 1-tile solid rectangle (uses p0 with Y=tx1 and Y=tx1+20 — no p1 needed!)
+    lda lmask
+    and rmask
+    sta lmask               ; mask
+    eor #$FF
+    sta rmask               ; ~mask
+    lda tx1
+    clc
+    adc #TILES_W
+    sta p1                  ; tx1 + 20 (free in 1-tile rect; preserves tmp1..tmp7)
+@r1_loop:
+    lda spy
+    and #3
+    cmp #2
+    bne @r1_np
+    jsr rect_tpal
+@r1_np:
+    jsr solid_one_row
+@r1_adv:
+    lda p0
+    clc
+    adc #TILES_W*2
+    sta p0
+    bcc @r1_nc
+    inc p0+1
+@r1_nc:
+    inc spy
+    dec rcnt
+    bne @r1_loop
+    jmp quad_slice_end
+@rect_multi:
+    lda p0
+    clc
+    adc #TILES_W
+    sta p1
+    lda p0+1
+    adc #0
+    sta p1+1
+    lda lmask
+    eor #$FF
+    sta s0                  ; ~lmask (s0/s1 free in solid mode; preserves tmp1..tmp7)
+    lda rmask
+    eor #$FF
+    sta s1                  ; ~rmask
+@rm_loop:
+    lda spy
+    and #3
+    cmp #2
+    bne @rm_np
+    jsr rect_tpal
+@rm_np:
+    jsr solid_multi_row
+    lda p0
+    clc
+    adc #TILES_W*2
+    sta p0
+    bcc @rm_c1
+    inc p0+1
+@rm_c1:
+    lda p1
+    clc
+    adc #TILES_W*2
+    sta p1
+    bcc @rm_c2
+    inc p1+1
+@rm_c2:
+    inc spy
+    dec rcnt
+    bne @rm_loop
+    jmp quad_slice_end
+
+rect_tpal:
+    lda spy
+    lsr a
+    lsr a
+    lsr a
+    tax
+    lda tile_row20,x
+    sta tpp
+    lda #>TILEPAL
+    sta tpp+1
+    jmp util_span_tpal+UTIL_A
+
+; Return C=1 if slice stays in [0, SCR_W-1] with xl <= xr for all rcnt rows.
+check_onscr:
+    lda xl+2
+    ora xr+2
+    bne @no
+    lda xl+1
+    cmp #SCR_W
+    bcs @no
+    lda xr+1
+    cmp #SCR_W
+    bcs @no
+    lda xr
+    cmp xl
+    lda xr+1
+    sbc xl+1
+    bcc @no
+    ldx rcnt
+    dex
+    stx m2
+    ldx #0                  ; xl + (rcnt-1)*sl -> tmp0..tmp1
+    jsr edge_bot
+    bcc @no
+    ldx #3                  ; xr + (rcnt-1)*sr -> tmp3..tmp4
+    jsr edge_bot
+    bcc @no
+    lda tmp3                ; require xl_bot <= xr_bot
+    cmp tmp0
+    lda tmp4
+    sbc tmp1
+    bcc @no
+    sec
+    rts
+@no:
+    clc
+    rts
+
+; X=0 (xl/sl -> tmp0..1) or X=3 (xr/sr -> tmp3..4); C=1 if in [0, SCR_W-1].
+edge_bot:
+    lda sl+2,x
+    bmi @neg
+    bne @bad
+    lda sl,x
+    sta m1
+    lda sl+1,x
+    sta m1+1
+    jsr mul24_8
+    clc
+    lda xl,x
+    adc prod
+    sta tmp0,x
+    lda xl+1,x
+    adc prod+1
+    sta tmp1,x
+    lda xl+2,x
+    adc prod+2
+    bne @bad
+    beq @chk
+@neg:
+    cmp #$FF
+    bne @bad
+    lda sl,x
+    ora sl+1,x
+    beq @bad
+    sec
+    lda #0
+    sbc sl,x
+    sta m1
+    lda #0
+    sbc sl+1,x
+    sta m1+1
+    jsr mul24_8
+    sec
+    lda xl,x
+    sbc prod
+    sta tmp0,x
+    lda xl+1,x
+    sbc prod+1
+    sta tmp1,x
+    lda xl+2,x
+    sbc prod+2
+    bne @bad
+@chk:
+    lda tmp1,x
+    cmp #SCR_W
+    bcs @bad
+    sec
+    rts
+@bad:
+    clc
+    rts
+
+; unsigned 16-bit (m1+1:m1) x 8-bit (m2) -> prod[0..2] via MMC5 multiplier
+mul24_8:
+    lda m1
+    sta $5205
+    lda m2
+    sta $5206
+    lda $5205
+    sta prod
+    lda $5206
+    sta prod+1
+    lda m1+1
+    sta $5205
+    lda $5205
+    clc
+    adc prod+1
+    sta prod+1
+    lda $5206
+    adc #0
+    sta prod+2
     rts
 
 ; signed dx (tmp0/1) over hh rows -> step tmp2..tmp4 (16.8 fixed point)
 edge_step:
+    lda tmp0
+    ora tmp1
+    bne @es_nz
+    sta tmp2                ; vertical edge (dx == 0): step = 0
+    sta tmp3
+    sta tmp4
+    rts
+@es_nz:
     lda tmp1
     sta sign
     bpl @pos
@@ -3289,7 +3401,25 @@ edge_adv:
 ; Page layout in its 8 KB RAM bank at $6000: for each line, 20 bytes of
 ; plane 0 (one per tile column) then 20 bytes of plane 1; tile rows of 8 lines.
 ; span: sx1..sx2 (0-159, sx1 <= sx2) on line spy, colour from mode/c0/c1.
+; Updates dmin/dmax (used by fill_polygon point and util_draw_string).
 span:
+    ldx spy
+    cpx dmin                ; drawn line range, for the page's dirty rows
+    bcs @dm
+    stx dmin
+@dm:
+    cpx dmax
+    bcc @dm_ok
+    stx dmax
+@dm_ok:
+; span_nomark: called by quad_strip, which already updated dmin/dmax for the slice.
+span_nomark:
+    lda mode
+    bne @gen
+    lda c_fast
+    bmi @gen
+    jmp span_solid_fast
+@gen:
     ldx spy                 ; odd lines take the other half of a dithered colour
     txa
     lsr a
@@ -3305,14 +3435,6 @@ span:
     lda co1
     sta c1
 @lr:
-    cpx dmin                ; drawn line range, for the page's dirty rows
-    bcs @dm
-    stx dmin
-@dm:
-    cpx dmax
-    bcc @dx
-    stx dmax
-@dx:
     lda row_lo,x
     sta p0
     clc
@@ -3332,13 +3454,22 @@ span:
     sta rmask
     lda tile_x+UTIL_A,x
     sta tx2
-    ; tile palettes: lines 2 and 6 of each tile row change the palette of
-    ; the tiles they cross by half a tile or more, to the one the colour plan
-    ; gives for this colour over the tile's palette now (so a tile keeps the
-    ; colours already in it where it can); blend keeps the tile's palette
-    lda txt_any             ; text: glyphs are 1-pixel spans, so every line
-    bne @tline              ; of them claims (a 3x4 glyph has no line 2 or 6
-    lda spy                 ; of its own to count on)
+    ; mark dirty 5-tile chunks for this row
+    lda spy
+    lsr a
+    lsr a
+    lsr a
+    tay
+    ldx tx1
+    lda c_lo_x+UTIL_A,x
+    ldx tx2
+    and c_hi_x+UTIL_A,x
+    ora rchunk,y
+    sta rchunk,y
+    ; tile palettes: lines 2 and 6 of each tile row
+    lda txt_any
+    bne @tline
+    lda spy
     and #3
     cmp #2
     bne @nopal
@@ -3357,10 +3488,10 @@ span:
     sta tpp+1
     lda mode
     bne @pcopy
-    jsr span_tpal
+    jsr util_span_tpal+UTIL_A
     jmp @nopal
 @pcopy:
-    ldy tx1                     ; copy from page 0: its tiles' palettes come too
+    ldy tx1
     lda tpp
     sta tps
     lda #>(TILEPAL+$2000)
@@ -3390,16 +3521,7 @@ span:
 @multi:
     lda lmask
     sta tmp0
-    lda (p0),y              ; left byte: bits in lmask take c0/c1
-    eor c0
-    and tmp0
-    eor (p0),y
-    sta (p0),y
-    lda (p1),y
-    eor c1
-    and tmp0
-    eor (p1),y
-    sta (p1),y
+    jsr @edge
     iny
 @mid:
     cpy tx2
@@ -3413,7 +3535,7 @@ span:
 @last:
     lda rmask
     sta tmp0
-@edge:                      ; byte y: bits in tmp0 take c0/c1
+@edge:
     lda (p0),y
     eor c0
     and tmp0
@@ -3426,66 +3548,269 @@ span:
     sta (p1),y
     rts
 
-; tile palettes for a solid span on line 2 or 6 of its tile row (tpp set):
-; the tiles it covers by 4 pixels or more take the colour's next palette for
-; the palette they have (cnx), so a thin edge leaves its tiles as they are
-span_tpal:
+; Fast solid non-dithered span (mode == 0, c_fast in 0..3 -> c0, c1 in {$00, $FF}).
+; Skips dmin/dmax, odd/even parity, mode dispatch, and eor/and/eor completely.
+; Unrolls 1-tile, 2-tile, and 3-tile spans (94%+ of all spans).
+span_solid_fast:
+    ldx spy
+    lda row_lo,x
+    sta p0
+    lda row_hi,x
+    sta p0+1
+    ldx sx1
+    lda tile_x+UTIL_A,x
+    sta tx1
+    ldy sx2
+    lda tile_x+UTIL_A,y
+    sta tx2
+    cmp tx1
+    beq @sf_one
+    jmp sf_multi
+@sf_one:
+    ; 1-tile solid span (66%+ of spans) — uses p0 with Y=tx1 and Y=tx1+20 (no p1!)
+    lda lmask_x+UTIL_A,x
+    and rmask_x+UTIL_A,y
+    sta lmask
+    eor #$FF
+    sta rmask
     lda tx1
-    cmp tx2
-    bne @wide
-    lda txt_any             ; text: any glyph pixel claims its tile
-    bne @one
-    lda sx2                 ; one tile: 4 pixels or more of it
-    sec
-    sbc sx1
-    cmp #3
-    bcc @none
-@one:
-    ldy tx1
-    sty tmp0
-    jmp @go
-@wide:
-    ldy tx1
-    lda sx1
-    and #7
-    cmp #5
-    bcc @l                  ; left tile: covered from pixel 0-4
-    iny
-@l:
-    ldx tx2
-    lda sx2
-    and #7
-    cmp #3
-    bcs @r                  ; right tile: covered to pixel 3-7
-    dex
-@r:
-    stx tmp0
-    cpy tmp0
-    beq @go
-    bcs @none
-@go:
-    lda cnx_same
-    beq @each
-    lda cnx
-@ps:
-    sta (tpp),y
-    cpy tmp0
-    iny
-    bcc @ps
-    rts
-@each:
-    lda (tpp),y             ; palette << 6 (and bank bits) -> 0-3
-    asl a
-    rol a
-    rol a
+    clc
+    adc #TILES_W
+    sta p1                  ; tx1 + 20 (p1 unused in 1-tile mode; preserves tmp1..tmp7)
+    lda spy
+    lsr a
+    lsr a
+    lsr a
+    tay
+    ldx tx1
+    lda c_bit_x+UTIL_A,x
+    ora rchunk,y
+    sta rchunk,y
+    lda txt_any
+    bne @sf1_tp
+    lda spy
     and #3
-    tax
-    lda cnx,x
-    sta (tpp),y
-    cpy tmp0
+    cmp #2
+    bne solid_one_row
+@sf1_tp:
+    lda tile_row20,y
+    sta tpp
+    lda #>TILEPAL
+    sta tpp+1
+    jsr util_span_tpal+UTIL_A
+; 1-tile solid non-dithered write: p0, lmask=mask, rmask=~mask, tx1, p1=tx1+20, c_fast (0..3)
+solid_one_row:
+    ldx c_fast
+    beq @sf1_c0
+    dex
+    beq @sf1_c1
+    dex
+    beq @sf1_c2
+    ldy tx1
+    lda lmask
+    ora (p0),y
+    sta (p0),y
+    ldy p1
+    lda lmask
+    ora (p0),y
+    sta (p0),y
+    rts
+@sf1_c0:
+    ldy tx1
+    lda rmask
+    and (p0),y
+    sta (p0),y
+    ldy p1
+    lda rmask
+    and (p0),y
+    sta (p0),y
+    rts
+@sf1_c1:
+    ldy tx1
+    lda lmask
+    ora (p0),y
+    sta (p0),y
+    ldy p1
+    lda rmask
+    and (p0),y
+    sta (p0),y
+    rts
+@sf1_c2:
+    ldy tx1
+    lda rmask
+    and (p0),y
+    sta (p0),y
+    ldy p1
+    lda lmask
+    ora (p0),y
+    sta (p0),y
+    rts
+sf_multi:
+    lda lmask_x+UTIL_A,x
+    sta lmask
+    lda rmask_x+UTIL_A,y
+    sta rmask
+    lda p0
+    clc
+    adc #TILES_W
+    sta p1
+    lda p0+1
+    adc #0
+    sta p1+1
+    lda spy
+    lsr a
+    lsr a
+    lsr a
+    tay
+    ldx tx1
+    lda c_lo_x+UTIL_A,x
+    ldx tx2
+    and c_hi_x+UTIL_A,x
+    ora rchunk,y
+    sta rchunk,y
+    lda txt_any
+    bne @sfm_tp
+    lda spy
+    and #3
+    cmp #2
+    bne @sfm_np
+@sfm_tp:
+    lda tile_row20,y
+    sta tpp
+    lda #>TILEPAL
+    sta tpp+1
+    jsr util_span_tpal+UTIL_A
+@sfm_np:
+    lda lmask
+    eor #$FF
+    sta s0                  ; ~lmask (s0/s1 free in solid mode; preserves tmp1..tmp7)
+    lda rmask
+    eor #$FF
+    sta s1                  ; ~rmask
+; Draws a multi-tile solid non-dithered span (tx1 < tx2) using p0/p1, lmask/rmask,
+; s0=~lmask, s1=~rmask, c_fast (0..3), c0/c1. Unrolls 2-tile and 3-tile spans.
+solid_multi_row:
+    ldy tx1
+    ldx c_fast
+    bne @sm_nz
+    jmp @sm_c0
+@sm_nz:
+    dex
+    beq @sm_c1
+    dex
+    bne @sm_c3
+    jmp @sm_c2
+@sm_c3:
+    ; c_fast == 3 ($FF, $FF)
+    lda lmask
+    ora (p0),y
+    sta (p0),y
+    lda lmask
+    ora (p1),y
+    sta (p1),y
     iny
-    bcc @each
-@none:
+    cpy tx2
+    beq @sm3_r
+    lda #$FF
+@sm3_m:
+    sta (p0),y
+    sta (p1),y
+    iny
+    cpy tx2
+    bne @sm3_m
+@sm3_r:
+    lda rmask
+    ora (p0),y
+    sta (p0),y
+    lda rmask
+    ora (p1),y
+    sta (p1),y
+    rts
+@sm_c0:
+    ; c_fast == 0 ($00, $00)
+    lda s0
+    and (p0),y
+    sta (p0),y
+    lda s0
+    and (p1),y
+    sta (p1),y
+    iny
+    cpy tx2
+    beq @sm0_r
+    lda #0
+@sm0_m:
+    sta (p0),y
+    sta (p1),y
+    iny
+    cpy tx2
+    bne @sm0_m
+@sm0_r:
+    lda s1
+    and (p0),y
+    sta (p0),y
+    lda s1
+    and (p1),y
+    sta (p1),y
+    rts
+@sm_c1:
+    ; c_fast == 1 ($FF, $00)
+    lda lmask
+    ora (p0),y
+    sta (p0),y
+    lda s0
+    and (p1),y
+    sta (p1),y
+    iny
+    cpy tx2
+    beq @sm1_r
+    lda #$FF
+    ldx #0
+@sm1_m:
+    sta (p0),y
+    txa
+    sta (p1),y
+    iny
+    cpy tx2
+    beq @sm1_r
+    lda #$FF
+    bne @sm1_m
+@sm1_r:
+    lda rmask
+    ora (p0),y
+    sta (p0),y
+    lda s1
+    and (p1),y
+    sta (p1),y
+    rts
+@sm_c2:
+    ; c_fast == 2 ($00, $FF)
+    lda s0
+    and (p0),y
+    sta (p0),y
+    lda lmask
+    ora (p1),y
+    sta (p1),y
+    iny
+    cpy tx2
+    beq @sm2_r
+    lda #0
+    ldx #$FF
+@sm2_m:
+    sta (p0),y
+    txa
+    sta (p1),y
+    iny
+    cpy tx2
+    beq @sm2_r
+    lda #0
+    beq @sm2_m
+@sm2_r:
+    lda s1
+    and (p0),y
+    sta (p0),y
+    lda rmask
+    ora (p1),y
+    sta (p1),y
     rts
 
 span_blend:                 ; the original sets colour bit 3; here: plane 1 on
@@ -3502,12 +3827,13 @@ span_blend:                 ; the original sets colour bit 3; here: plane 1 on
     ora (p1),y
     sta (p1),y
     iny
-@mid:
     cpy tx2
     beq @last
     lda #$FF
+@mid:
     sta (p1),y
     iny
+    cpy tx2
     bne @mid
 @last:
     lda rmask
@@ -3538,7 +3864,16 @@ span_copy:                  ; pixels from page 0, mapped at $8000
 @multi:
     lda lmask
     sta tmp0
-    jsr @edge
+    lda (p0),y
+    eor (s0),y
+    and tmp0
+    eor (p0),y
+    sta (p0),y
+    lda (p1),y
+    eor (s1),y
+    and tmp0
+    eor (p1),y
+    sta (p1),y
     iny
 @mid:
     cpy tx2
@@ -3585,40 +3920,72 @@ fill_page:                  ; A = page, colour in c0/c1
     jmp map_work
 
 ; copy page tmp6 -> tmp7. If tmp7 still holds a copy of tmp6 (nothing has
-; changed tmp6 since), only the tile rows drawn on since are copied back.
+; changed tmp6 since), only the dirty 5-tile chunks drawn on since are copied.
 copy_page:
     lda tmp6
     cmp tmp7
-    beq @r
+    bne @do_cp
+    rts
+@do_cp:
     lda tmp7
     jsr invalidate          ; pages copied from tmp7 are stale now
     ldx tmp7
     lda pdsrc,x
     cmp tmp6
     bne @full
-    lda pdirty_lo,x
-    sta cm_lo
-    lda pdirty_hi,x
-    sta cm_hi
-    jmp @go
+    ldy page_off6,x
+    ldx #0
+@cp_m:
+    lda pdirty,y
+    sta rchunk,x            ; scratch: copy_page never runs inside draw_at
+    iny
+    inx
+    cpx #6
+    bne @cp_m
+    beq @go
 @full:
     lda #$FF
-    sta cm_lo
-    lda #$0F
-    sta cm_hi
+    ldx #5
+@cf_m:
+    sta rchunk,x
+    dex
+    bpl @cf_m
 @go:
-    lda cm_lo
-    sta hr
-    lda cm_hi
-    sta hr+1
-    lda tmp7
-    jsr touch_rows
+    ; clear pdirty[tmp7] and record pdsrc[tmp7] = tmp6
     ldx tmp7
     lda tmp6
     sta pdsrc,x
+    ldy page_off6,x
     lda #0
-    sta pdirty_lo,x
-    sta pdirty_hi,x
+    ldx #5
+@cp_z:
+    sta pdirty,y
+    iny
+    dex
+    bpl @cp_z
+    ; touch matching halves' hchg with rchunk[0..5]
+    lda tmp7
+    cmp hsrc
+    bne @th1
+    ldy #5
+@t0:
+    lda hchg,y
+    ora rchunk,y
+    sta hchg,y
+    dey
+    bpl @t0
+@th1:
+    lda tmp7
+    cmp hsrc+1
+    bne @domap
+    ldy #5
+@t1:
+    lda hchg+6,y
+    ora rchunk,y
+    sta hchg+6,y
+    dey
+    bpl @t1
+@domap:
     lda tmp6
     sta sh6
     sta MMC5_BANK6
@@ -3631,28 +3998,88 @@ copy_page:
 @r:
     rts
 
-; copy the tile rows set in cm_lo/cm_hi from the page at $6000 to the page at $8000
+; copy the 5-tile chunks set in packed rchunk[0..5] using upload3.bin copy_row_0..11
 copy_rows:
-    ldy #0
-@l:
-    lsr cm_hi
-    ror cm_lo
-    bcc @n
-    tya
+    lda shA
+    pha
+    lda #ROM|UPLOAD_BANK+3
+    sta shA
+    sta MMC5_BANKA
+    lda #0
+    sta tmp2                ; packed byte index (0..5)
+@byte:
+    ldx tmp2
+    lda rchunk,x
+    beq @nextb
+    sta tmp3
+    lda #0
+    sta rchunk,x            ; leave rchunk zeroed
+    ; even row: r = tmp2 * 2, mask = tmp3 & $0F
+    lda tmp3
+    and #$0F
+    beq @odd
+    sta tmp4
+    lda tmp2
     asl a
-    tax
-    lda copy_row_tab,x
-    sta cjmp
-    lda copy_row_tab+1,x
-    sta cjmp+1
-    jsr @go
-@n:
-    iny
-    cpy #12
-    bne @l
+    jsr copy_row_mask
+@odd:
+    ; odd row: r = tmp2 * 2 + 1, mask = tmp3 >> 4
+    lda tmp3
+    lsr a
+    lsr a
+    lsr a
+    lsr a
+    beq @nextb
+    sta tmp4
+    lda tmp2
+    asl a
+    ora #1
+    jsr copy_row_mask
+@nextb:
+    inc tmp2
+    lda tmp2
+    cmp #6
+    bne @byte
+    pla
+    sta shA
+    sta MMC5_BANKA
     rts
+
+; A = row (0..11), tmp4 = 4-bit chunk mask (1..15)
+copy_row_mask:
+    lsr a                   ; C = row & 1, A = row >> 1
+    tax
+    lda #$00
+    bcc @lo
+    lda #$80
+@lo:
+    sta cjmp
+    txa
+    clc
+    adc #>(UPLOAD_ORG+$0800)
+    sta cjmp+1
+    ldx tmp4
+    lda cspan_1,x
+    jsr @run
+    ldx tmp4
+    lda cspan_2,x
+    beq @done
+@run:
+    pha
+    lsr a
+    lsr a
+    tax
+    lda cspan_col,x
+    tax
+    pla
+    and #$03
+    tay
+    lda cspan_cnt,y
+    tay
 @go:
     jmp (cjmp)
+@done:
+    rts
 
 ; A = page about to change: pages that hold a copy of it can't be patched up any more
 invalidate:                 ; keeps A and Y
@@ -3667,51 +4094,6 @@ invalidate:                 ; keeps A and Y
 @n:
     dex
     bpl @l
-    rts
-
-; lines dmin..dmax of the page at $6000 were drawn on: mark their tile rows
-mark_dirty:
-    lda dmax
-    cmp dmin
-    bcc @none
-    lsr a
-    lsr a
-    lsr a
-    sta cm_hi               ; last row (cm_* are free outside copy_page)
-    lda sh6
-    jsr invalidate
-    ldx sh6
-    lda #0
-    sta hr
-    sta hr+1
-    lda dmin
-    lsr a
-    lsr a
-    lsr a
-    tay
-@r:
-    lda hr
-    ora rowbit_lo,y
-    sta hr
-    lda hr+1
-    ora rowbit_hi,y
-    sta hr+1
-    cpy cm_hi
-    iny
-    bcc @r
-    lda pdirty_lo,x
-    ora hr
-    sta pdirty_lo,x
-    lda pdirty_hi,x
-    ora hr+1
-    sta pdirty_hi,x
-    txa
-    jsr touch_rows
-    lda #$FF
-    sta dmin
-    lda #0
-    sta dmax
-@none:
     rts
 
 ; copy page tmp6 -> tmp7 shifted down by VAR_SCROLL_Y lines
@@ -3831,8 +4213,12 @@ copy_page_scroll:
 ; ================================================================ tables
 .segment "RODATA"
 tile_row20: .byte 0, 20, 40, 60, 80, 100, 120, 140, 160, 180, 200, 220
-rowbit_lo: .byte $01, $02, $04, $08, $10, $20, $40, $80, 0, 0, 0, 0
-rowbit_hi: .byte 0, 0, 0, 0, 0, 0, 0, 0, $01, $02, $04, $08
+page_off6:  .byte 0, 6, 12, 18
+; packed (start_chunk << 2) | (chunk_cnt - 1); cspan_2 == 0 means no second run
+cspan_col:  .byte 0, 5, 10, 15
+cspan_cnt:  .byte 4, 9, 14, 19
+cspan_1:    .byte $00,$00,$04,$01,$08,$00,$05,$02,$0C,$00,$04,$01,$09,$00,$06,$03
+cspan_2:    .byte $00,$00,$00,$00,$00,$08,$00,$00,$00,$0C,$0C,$0C,$00,$09,$00,$00
 .include "gen/tables.inc"
 
 .segment "VECTORS"
