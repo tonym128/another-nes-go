@@ -176,8 +176,6 @@ vmframes:  .res 2      ; VM frames since boot (for tests)
 ; page bookkeeping
 dmin:      .res 1      ; lowest line drawn since the last mark_dirty ($FF none)
 dmax:      .res 1      ; highest line drawn
-cm_lo:     .res 1      ; tile rows to copy (bit n = row n)
-cm_hi:     .res 1
 cjmp:      .res 2      ; copy_rows' jump vector
 up_next:   .res 1
 snd_ptr:   .res 2      ; music: next row in the bank at $C000
@@ -217,8 +215,6 @@ tpp:       .res 2      ; tile palette map row pointer
 cnx:       .res 4      ; colour being drawn: new palette (<< 6) for a tile in palette 0-3
 cnx_same:  .res 1      ; non-zero: the same palette whatever the tile had
 tps:       .res 2      ; and the same row in page 0 (copy-from-page-0)
-up_rows:   .res 2      ; tile rows still to send for this frame
-hr:        .res 2      ; rows a page change touched (touch_rows)
 rq_any:    .res 1      ; a thread asked to start, stop, pause or resume threads
 ; hold Start to skip (counted in the NMI, acted on in vm_frame)
 skip_t:    .res 1      ; frames Start has been held in a skippable part
@@ -239,6 +235,13 @@ sfx_seq_ch:.res 1      ; VM channel 0-3 for active script
 sfx_tmp:   .res 1      ; NMI-safe SFX scratch
 sfx_tmp2:  .res 1      ; NMI-safe SFX scratch
 sfx_oneshot:.res 1     ; non-zero while running one-shot layered SFX
+; --- Fast Rasteriser & Dirty Chunks ---
+c_fast:    .res 1      ; 0..3 solid non-dithered colour index, $80 general/dithered
+rchunk:    .res 12     ; per-row 4-bit dirty chunk mask (current draw_at/text; copy_page scratch)
+hchg:      .res 12     ; 2 pattern-table halves x 6 packed bytes (2 rows/byte, 4 bits/row)
+up_chunks: .res 6      ; packed chunks still to send for this frame (IRQ)
+irq_nib:   .res 1      ; IRQ-only: active row's remaining 4-bit chunk mask
+irq_ch:    .res 1      ; IRQ-only: active chunk index (0..3)
 
 ; ---------------------------------------------------------------- RAM
 .segment "BSS"
@@ -272,11 +275,9 @@ snd_acc:   .res 2      ; frames x 256 since the last row
 snd_step:  .res 2      ; frames x 256 per row
 snd_vol:   .res 4      ; channel volumes (0-63)
 hsrc:      .res 2      ; page last sent to each pattern table half ($FF none)
-hchg_lo:   .res 2      ; rows of that page changed since
-hchg_hi:   .res 2
 pdsrc:     .res 4      ; page this page was last copied from, $FF if changed since
-pdirty_lo: .res 4      ; tile rows drawn on since that copy (rows 0-7)
-pdirty_hi: .res 4      ; (rows 8-11)
+; --- Fast Rasteriser & Dirty Chunks ---
+pdirty:    .res 24     ; 4 pages x 6 packed bytes (2 rows/byte, 4 bits/row = 5-tile chunks)
 lut:       .res 16     ; $0700 VM colour -> palette << 6 | index (per colour plan)
 lut2:      .res 16     ; second index: checkerboard with the first (dither)
 lnext:     .res 64     ; colour x 4 + tile palette -> the tile's new palette << 6
