@@ -1,0 +1,457 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Engineering Blog — How Another World Was Brought to the NES</title>
+  <meta name="description" content="Stage-by-stage build log, 6502 rasteriser and MMC5 optimisations, bugs solved, design priorities, and future improvements for another-nes.">
+  <link rel="stylesheet" href="site/styles.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="container nav-inner">
+      <a class="brand" href="index.html">
+        <span class="brand-badge">AW</span>
+        <span>
+          ANOTHER-NES<br>
+          <span class="brand-sub">Engineering Blog</span>
+        </span>
+      </a>
+      <nav class="nav-links" aria-label="Main navigation">
+        <a href="index.html" class="nav-screen">Overview &amp; Install</a>
+        <a href="blog.html" class="nav-screen active">Engineering Blog</a>
+        <a href="#stages">Build Stages</a>
+        <a href="#optimisations">Optimisations</a>
+        <a href="#problems">Problems Solved</a>
+        <a href="#improvements">What's Next</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero" style="padding: 52px 0 40px;">
+      <div class="container">
+        <div class="eyebrow">Build Log &amp; Technical Post-Mortem</div>
+        <h1 style="max-width: 24ch;">Building <span class="accent">Another World</span> for a 1.79 MHz 6502 — Step by Step</h1>
+        <p class="hero-lead" style="margin-bottom: 18px;">
+          From a bare 6502 bytecode interpreter to a full 1 MB MMC5 cartridge with Oklab per-scene colour plans,
+          deferred real-time rendering, 81 synthesised sound effects, and a byte-identical static Go toolchain.
+          Here is how each stage came together, what broke along the way, and what we can still make better.
+        </p>
+        <div class="cta-row" style="margin-bottom: 0;">
+          <a class="btn btn-secondary" href="index.html">&larr; Back to Overview &amp; Downloads</a>
+          <a class="btn btn-primary" href="index.html#videos">Watch the 2-Min Explainer</a>
+        </div>
+      </div>
+    </section>
+
+    <div class="container blog-layout">
+      <!-- Sticky Table of Contents -->
+      <aside class="toc" aria-label="Article sections">
+        <div class="toc-title">On This Page</div>
+        <a href="#philosophy">1. Architecture &amp; Philosophy</a>
+        <a href="#stages">2. Build Timeline &amp; Stages</a>
+        <a href="#features">3. Key Features Deep Dive</a>
+        <a href="#optimisations">4. Performance &amp; Optimisations</a>
+        <a href="#problems">5. Problems Encountered &amp; Solved</a>
+        <a href="#focus">6. Areas We Focused On</a>
+        <a href="#improvements">7. Where We Can Still Improve</a>
+      </aside>
+
+      <!-- Main Blog Content -->
+      <article class="article">
+        <!-- 1. PHILOSOPHY -->
+        <section id="philosophy">
+          <h2>1. Architecture &amp; Philosophy: Interpret, Don't Rewrite</h2>
+          <p>
+            When Éric Chahi wrote <em>Another World</em> in 1991, he split the game cleanly into two halves: a
+            compact, platform-independent <strong>virtual machine</strong> (27 opcodes, 64 cooperative threads,
+            256 16-bit variables, and a vector polygon engine) and a thin hardware layer for display, sound, and input.
+          </p>
+          <p>
+            We kept that exact contract on the 1983 NES. Rather than hand-porting scenes or rewriting gameplay logic,
+            we built a <strong>6502 implementation of the AW-VM</strong> paired with an <strong>offline optimising
+            converter</strong>. Every room script, physics tick, cutscene camera, and polygon stream inside the NES ROM
+            comes straight from the original 1991 resource banks — unpacked from ByteKiller 1.3 and repacked into
+            8 KB MMC5 ROM banks, while the heavy offline lifting (per-scene palette solving, bitmap error diffusion,
+            tracker conversion, and SFX synthesis) happens once on a modern CPU at build time.
+          </p>
+          <div class="callout">
+            <strong>Core Design Split:</strong> Push every static decision (palette allocation, dithering, music
+            scheduling, SFX sound design, ROM layout) into the offline converter so the 1.79 MHz 6502 spends almost
+            all of its cycles rasterising polygons and streaming tiles to the PPU.
+          </div>
+        </section>
+
+        <!-- 2. STAGES -->
+        <section id="stages">
+          <h2>2. How the Build Evolved — Steps &amp; Stages</h2>
+          <p>
+            The project grew in six distinct stages, each verified against a cycle-accurate headless NES test harness
+            (<code>agnes</code>) so visual regressions, freezes, and timing drift were caught automatically.
+          </p>
+
+          <div class="timeline">
+            <div class="stage">
+              <div class="stage-head">
+                <span class="stage-num">Stage 1 &bull; Bring-up</span>
+                <span class="tag">256 KB Demo PoC</span>
+              </div>
+              <h3>6502 Virtual Machine &amp; First Playable Demo ROM</h3>
+              <p>
+                Implemented the core 6502 VM (<code>src/core.s</code>, <code>src/util.s</code>) covering all 27 opcodes,
+                64 threads, ByteKiller decompression in Python (<code>tools/awnes.py</code>), and a basic 4-page
+                160&times;96 framebuffer renderer in 32 KB of MMC5 PRG-RAM. Connected the NES joypad to the VM's input
+                variables so the 1991 shareware demo's intro (part 16001) and water-tank gameplay (part 16002) ran
+                end-to-end on NES hardware for the first time.
+              </p>
+            </div>
+
+            <div class="stage">
+              <div class="stage-head">
+                <span class="stage-num">Stage 2 &bull; Hardware Fidelity</span>
+                <span class="tag">MMC5 Superpowers</span>
+              </div>
+              <h3>Hardware Multiply, Deferred Pacing, 13 Colours &amp; Fast Uploads</h3>
+              <p>
+                Unlocked the MMC5's full feature set: swapped software <code>umul16</code> for the MMC5
+                <code>$5205/$5206</code> hardware multiplier; introduced unrolled page fills and dirty-row page copies;
+                added deferred 10-byte drawing records on pages 1&ndash;3 with real-time <code>VAR_PAUSE</code> pacing;
+                switched ExRAM to extended attribute mode (<code>$5104 = 1</code>) for <strong>per-tile 8&times;8
+                palettes (13 colours on screen)</strong>; added checkerboard and error-diffusion dithering; streamed only
+                changed tile rows to CHR-RAM during a scanline-160 IRQ; moved short text into drop-shadow sprites; and
+                upgraded to a proper NES 2.0 header for real emulators like Mesen 2.
+              </p>
+            </div>
+
+            <div class="stage">
+              <div class="stage-head">
+                <span class="stage-num">Stage 3 &bull; Perceptual Colour Science</span>
+                <span class="tag">Oklab Solver</span>
+              </div>
+              <h3>Offline VM Colour Profiling &amp; Per-Scene Palette Plans</h3>
+              <p>
+                Static part-wide palettes still caused jarring 8&times;8 colour clashes and turned muted skin/wood tones
+                grey. We built an offline Python VM profiler (<code>tools/awvm.py</code>) that plays the game at 160&times;96
+                and records which colours share 8&times;8 tiles and which pictures survive palette fades. From that profile,
+                <code>tools/colourplan.py</code> solves an Oklab perceptual palette plan per VM palette, packs the
+                64-byte next-palette transition tables into 2-bit nibbles (48 bytes per plan), and preserves authentic
+                text colours for sprite subtitles.
+              </p>
+            </div>
+
+            <div class="stage">
+              <div class="stage-head">
+                <span class="stage-num">Stage 4 &bull; Playthrough &amp; 6502 Speed</span>
+                <span class="tag">6 Rasteriser Passes</span>
+              </div>
+              <h3>Full Recorded Playthrough &amp; Inner-Loop 6502 Optimisation</h3>
+              <p>
+                Wired the demo disk's own recorded input file (<code>DEMO3.JOY</code>) into both the colour profiler and
+                a headless playthrough verifier (<code>make play</code>) that plays part 16002 from the water pool to the
+                slugs, beast chase, vine swing, capture, and end card. Then ran six focused 6502 assembly optimisation
+                passes on the polygon rasteriser — fast zoom-1 vertex decode, tighter row-slice loops, util-bank lookup
+                tables, cheaper span setup, cached <code>color_planes</code>, and direct <code>ytab</code> indexing.
+              </p>
+            </div>
+
+            <div class="stage">
+              <div class="stage-head">
+                <span class="stage-num">Stage 5 &bull; Full Amiga Game &amp; Audio</span>
+                <span class="tag tag-amber">1 MB / 128 Banks</span>
+              </div>
+              <h3>Sculpted 2A03+MMC5 Audio, Hold-Start Skip &amp; Full 9-Part Game</h3>
+              <p>
+                Built an Amiga OFS/FFS <code>.adf</code> floppy extractor for Steam's <em>20th Anniversary Edition</em>,
+                scaling the ROM to the MMC5's full 1024 KB address space (95 of 128 banks used) covering all 9 parts
+                (16001&ndash;16009) plus the Select Access Code screen. Converted both Amiga tracker modules into 4-channel
+                2A03+MMC5 square-wave music with working <code>$F4</code> sync marks, and rebuilt all <strong>81 PCM
+                sound effects</strong> into a multi-voice 2A03 pulse/triangle/noise sequencer totalling just 2.1 KB.
+                Added a 3-second Hold-Start intro skip with a sprite countdown.
+              </p>
+            </div>
+
+            <div class="stage">
+              <div class="stage-head">
+                <span class="stage-num">Stage 6 &bull; Standalone Go Release</span>
+                <span class="tag">Zero-Dep Binaries</span>
+              </div>
+              <h3>Byte-Identical Go Port, Clean-Room Fetch &amp; String Extraction</h3>
+              <p>
+                Ported the entire converter pipeline — ByteKiller, VM profiler, Oklab colour solver (including CPython
+                float-summation parity), SFX script generator, ROM packer, and runtime builder — to pure Go with zero
+                external dependencies, verified <strong>byte-for-byte identical</strong> to Python on both 256 KB demo
+                and 1 MB full ROMs. Added built-in <code>fetch-demo</code> (with LZEXE 0.91 + Microsoft EXEPACK
+                unpacking for <code>OOTWDEMO.EXE</code>) and <code>fetch-full</code> (auto-detecting Steam across
+                Linux/macOS/Windows) to extract <code>config/strings.json</code> cleanly from user-owned executables,
+                embedded the 6502 runtime and default configs, and fixed a subtle sprite OAM byte-order bug.
+              </p>
+            </div>
+          </div>
+        </section>
+
+        <!-- 3. KEY FEATURES -->
+        <section id="features">
+          <h2>3. Key Features Under the Hood</h2>
+
+          <h3>Per-Tile 13-Colour Engine (MMC5 ExRAM)</h3>
+          <p>
+            The NES PPU holds four 3-colour background palettes plus one shared black backdrop (13 colours total).
+            Standard NES mappers force an entire 16&times;16 pixel region to share one palette. Enabling MMC5 extended
+            attribute mode gives every 8&times;8 tile its own 2-bit palette selector <em>and</em> its own 4 KB CHR bank
+            bit. Each PRG-RAM work page maintains a 240-byte tile-palette map; when a polygon span covers 4 or more
+            pixels of a tile on scanlines 2 and 6 of a tile row, the runtime looks up the best surviving palette through
+            the scene's 64-entry <code>lnext</code> transition table so thin outlines do not recolour whole backgrounds.
+          </p>
+
+          <h3>Oklab Colour-Plan Solver</h3>
+          <p>
+            Matching RGB colours by naive Euclidean distance on the NES 2C02 palette turns desaturated warm tones
+            (Lester's skin, wooden crates, rust) into cold greys. Our solver converts both the Amiga/DOS 12-bit palette
+            and the NES 2C02 master palette into perceptual <strong>Oklab</strong> space with an explicit hue-retention
+            bonus for muted warm colours, weighs rare focal details (faces, terminal lights) above huge background fills,
+            and co-locates colours that share 8&times;8 tiles into the same 3-colour sub-palette.
+          </p>
+
+          <h3>2A03 + MMC5 Audio &amp; Multi-Voice SFX Sequencer</h3>
+          <p>
+            The NES 2A03 has two pulse channels, one triangle, and one noise channel; MMC5 adds two extra pulse channels.
+            Music runs four square-wave channels across both chips while incrementing VM variable <code>$F4</code> on
+            every song mark so scripted intro choreography stays synchronised. Meanwhile, all 81 Amiga PCM sound effects
+            (Ferrari engine rumble, sliding laboratory doors, elevator hum, laser blasts, footsteps, alien roars) are
+            analysed and compiled into compact multi-voice sequencer scripts using pitch sweeps, duty shifts, triangle
+            bass thumps, and sculpted periodic/white noise — 2,104 bytes total for the entire game.
+          </p>
+
+          <h3>Clean-Room Asset &amp; String Extraction</h3>
+          <p>
+            To keep copyrighted text tables completely out of version control, both Python and Go implement exact
+            extractors for the original binaries:
+          </p>
+          <ul>
+            <li><strong>DOS Shareware Demo (<code>OOTWDEMO.EXE</code>):</strong> decompresses a double-packed 1991
+              executable — an outer <strong>LZEXE 0.91</strong> (<code>*FAB*</code>) layer wrapping an inner
+              <strong>Microsoft EXEPACK</strong> (<code>RB</code>) image — then parses the little-endian
+              <code>dw id / db str,0,0 / even</code> table (122 strings).</li>
+            <li><strong>Steam 20th Anniversary Edition (Amiga <code>another</code>):</strong> reads the OFS/FFS
+              filesystem inside the bundled 880 KB <code>.adf</code> floppy images, extracts <code>MEMLIST.BIN</code>
+              and all <code>BANKxx</code> files, verifies every present resource through ByteKiller 1.3, and parses the
+              big-endian string table (131 strings, including all 19 authentic Amiga level access codes).</li>
+          </ul>
+        </section>
+
+        <!-- 4. OPTIMISATIONS -->
+        <section id="optimisations">
+          <h2>4. Performance &amp; Optimisations</h2>
+          <p>
+            Drawing filled arbitrary polygons in software on a 1.79 MHz 8-bit CPU is brutal. Three architectural
+            optimisations transformed the game from a 2&ndash;5 fps slideshow into real-time playable pacing:
+          </p>
+
+          <div class="card" style="margin: 20px 0;">
+            <h3 style="margin-top: 0;">Measured Headless Performance (60 Hz NTSC, Synthetic Benchmark)</h3>
+            <p style="font-size: 0.9rem;">Before deferred drawing &amp; real-time pacing vs. after:</p>
+
+            <div class="perf-bar-row">
+              <div class="perf-label"><span>Test Card &mdash; Game Speed (asks 48 ticks/s)</span><strong>6.4 &rarr; 41.0 ticks/s (+6.4&times;)</strong></div>
+              <div class="perf-track"><div class="perf-fill before" style="width: 13%;"></div></div>
+              <div class="perf-track" style="margin-top: 4px;"><div class="perf-fill" style="width: 85%;"></div></div>
+            </div>
+
+            <div class="perf-bar-row">
+              <div class="perf-label"><span>Bitmap Backdrop &mdash; Display Rate</span><strong>15.0 &rarr; 21.0 fps (47 ticks/s)</strong></div>
+              <div class="perf-track"><div class="perf-fill before" style="width: 31%;"></div></div>
+              <div class="perf-track" style="margin-top: 4px;"><div class="perf-fill" style="width: 98%;"></div></div>
+            </div>
+
+            <div class="perf-bar-row">
+              <div class="perf-label"><span>Stress Scene (25 polygons/tick, pause 0)</span><strong>4.6 &rarr; 5.7 fps (every frame shown)</strong></div>
+              <div class="perf-track"><div class="perf-fill before" style="width: 46%;"></div></div>
+              <div class="perf-track" style="margin-top: 4px;"><div class="perf-fill" style="width: 57%;"></div></div>
+            </div>
+          </div>
+
+          <ul>
+            <li><strong>Deferred 10-Byte Draw Records:</strong> Drawing into pages 1&ndash;3 appends a 10-byte command
+              record to that page's RAM bank (<code>$7000+</code>) rather than rasterising immediately. Only when a page
+              is actually displayed or copied from does the rasteriser execute its pending list. If a frame is late (or
+              the previous frame is still uploading to CHR-RAM), the VM advances game time and drops the display cleanly.</li>
+            <li><strong>Changed-Row CHR-RAM Uploads &amp; Dirty Copies:</strong> Each 4 KB CHR pattern half remembers
+              which page it holds and a bitmask of which tile rows changed. Only dirty tile rows are blasted to
+              <code>$2007</code> via unrolled upload banks (3 rows/frame at default <code>WINDOW_ROW=8</code>; up to 5
+              at <code>WINDOW_ROW=2</code>), and page copies restore only rows dirtied since the last copy from that same page.</li>
+            <li><strong>Six 6502 Rasteriser Micro-Optimisations:</strong>
+              (1) dedicated unscaled fast path for zoom-1 polygons (skipping multiply);
+              (2) tightened horizontal span inner loop;
+              (3) cheaper span setup &amp; shape reads;
+              (4) moved lookup tables into the util bank mapped at <code>$A000</code> during draw;
+              (5) cached <code>color_planes</code> key to skip recomputing bitplane masks when consecutive polygons share a colour;
+              (6) indexed <code>ytab</code> directly from the vertex Y sum.</li>
+            <li><strong>MMC5 Hardware Multiplier:</strong> Replaced slow shift-and-add software multiplication with
+              <code>$5205/$5206</code> for polygon zoom scaling and edge slopes.</li>
+            <li><strong>Sprite Subtitles:</strong> Single-line text up to 16 characters renders as 8&times;8 drop-shadow
+              hardware sprites (2 glyphs per tile in pattern table <code>$1000</code>), costing zero framebuffer drawing
+              or CHR-RAM upload time and staying razor sharp over busy polygon backdrops.</li>
+            <li><strong>2-Bit Packed Transition Tables:</strong> Packing <code>lnext</code> from 1 byte to 2 bits per
+              entry shrank each colour plan from 96 bytes to 48 bytes — cutting the demo's directory usage from 8,072 B
+              down to 6,608 B and enabling 1 MB full-game colour plans to spill cleanly into dedicated banks.</li>
+          </ul>
+        </section>
+
+        <!-- 5. PROBLEMS ENCOUNTERED & SOLVED -->
+        <section id="problems">
+          <h2>5. Problems Encountered &amp; How We Solved Them</h2>
+
+          <div class="problem-card">
+            <div class="p-title"><span class="pill-bug">BUG</span> Sprite OAM Byte Order Swapped <span class="pill-fix">SOLVED</span></div>
+            <p>
+              The NES PPU reads each 4-byte OAM sprite entry as <code>Y, Tile, Attr, X</code>, while our early sprite
+              subtitles, Hold-Start skip countdown, and bundled <code>agnes.c</code> harness disagreed on byte offsets
+              2 and 3 (<code>Y, X, Attr, Tile</code> vs <code>Y, Tile, Attr, X</code>). Fixing the OAM layout
+              consistently across <code>src/core.s</code>, <code>src/util.s</code>, <code>build_runtime.py</code>,
+              Go's <code>buildruntime</code>, and <code>agnes.c</code> restored crisp sprite subtitles and skip
+              countdown digits on real emulators like Mesen 2.
+            </p>
+          </div>
+
+          <div class="problem-card">
+            <div class="p-title"><span class="pill-bug">BUG</span> Subtitle Length Check Clobbered by Bank Switch <span class="pill-fix">SOLVED</span></div>
+            <p>
+              Every text string was accidentally truncated to 16 characters as a sprite because the bank switch
+              immediately after <code>util_sub_ok</code> cleared its carry/zero return flag. Preserving the check result
+              restored full multi-line rendering for intro story cards, death screens, and the end card, while keeping
+              short subtitles as crisp sprites.
+            </p>
+          </div>
+
+          <div class="problem-card">
+            <div class="p-title"><span class="pill-bug">BUG</span> Black Subtitles &amp; 8&times;8 Lightning Flash Blocks <span class="pill-fix">SOLVED</span></div>
+            <p>
+              After introducing per-scene colour plans, text colours that rarely appeared in polygons got mapped to dark
+              background slots — turning <em>"A NEW STATE"</em> nearly black — while lightning flashes produced visible
+              8&times;8 two-shade blocks from mismatched stand-in colours. We gave sprite subtitles a dedicated 4-colour
+              table storing their true NES hues per palette, and unified stand-in NES colours for shades that never share
+              a palette so full-screen flashes stay completely flat.
+            </p>
+          </div>
+
+          <div class="problem-card">
+            <div class="p-title"><span class="pill-bug">BUG</span> Double-Packed 1991 Demo Executable (<code>OOTWDEMO.EXE</code>) <span class="pill-fix">SOLVED</span></div>
+            <p>
+              When making the repository 100% clean-room (removing <code>config/strings.json</code> from Git), we went to
+              extract the demo strings from <code>OOTWDEMO.EXE</code> and discovered it had been packed <em>twice</em>:
+              originally linked with Microsoft <code>LINK /EXEPACK</code>, then re-packed by a 1991 BBS distributor with
+              Fabrice Bellard's <strong>LZEXE 0.91</strong> (<code>*FAB*</code>) plus an intro stub! Writing tiny,
+              dependency-free LZEXE 0.91 and EXEPACK unpackers in both Python and Go unlocked all 122 authentic demo
+              strings cleanly at fetch time.
+            </p>
+          </div>
+
+          <div class="problem-card">
+            <div class="p-title"><span class="pill-bug">BUG</span> Part 16000 Scancode Hang, Empty Bitmap <code>0x53</code> &amp; Missing <code>BANK05</code> <span class="pill-fix">SOLVED</span></div>
+            <p>
+              The DOS demo's part 16000 waits forever for a PC keyboard scancode variable the NES never sets, and its
+              <code>MEMLIST.BIN</code> includes a 0-byte bitmap resource (<code>0x53</code>). Meanwhile, the Steam
+              Amiga <code>noprotec</code> floppies omit copy-protection <code>BANK05</code>. Configuring
+              <code>first_part: 16001</code> and gracefully skipping zero-byte / omitted copy-protection bitmaps solved
+              both cleanly without modifying any game bytecode.
+            </p>
+          </div>
+
+          <div class="problem-card">
+            <div class="p-title"><span class="pill-bug">BUG</span> Go vs Python Floating-Point Drift in Colour Solver <span class="pill-fix">SOLVED</span></div>
+            <p>
+              When porting the Oklab colour-plan solver to Go, tiny IEEE-754 summation rounding differences occasionally
+              flipped tie-breakers between two candidate NES colours, breaking byte-identical ROM parity. Implementing
+              CPython's compensated summation (<code>pysum.go</code>) and preserving JSON map iteration order made the
+              Go binary produce <strong>100% byte-identical</strong> ROMs to Python across both the 256 KB demo and
+              1 MB full game.
+            </p>
+          </div>
+
+          <div class="problem-card">
+            <div class="p-title"><span class="pill-bug">BUG</span> Headless <code>DEMO3.JOY</code> Timing Drift &amp; Emulator Header Parsing <span class="pill-fix">SOLVED</span></div>
+            <p>
+              In <code>harness/play.c</code>, an NMI firing on the first instruction of <code>read_input</code> caused
+              the harness to advance two joypad frames on a single VM tick, slowly desynchronising recorded gameplay.
+              Keying playback strictly to one input per VM tick made the 150-second demo playthrough rock-solid.
+              Separately, emitting an explicit NES 2.0 header (declaring 32 KB PRG-RAM + 8 KB CHR-RAM) ensured Mesen 2
+              and FCEUX configure MMC5 memory correctly — and uncovered an upstream CHR-RAM bug in <code>ares v148</code>.
+            </p>
+          </div>
+        </section>
+
+        <!-- 6. AREAS FOCUSED ON -->
+        <section id="focus">
+          <h2>6. Areas We Focused On</h2>
+          <div class="grid-2">
+            <div class="card">
+              <h3>100% Bytecode Authenticity</h3>
+              <p>Every puzzle, enemy AI state, cutscene timing, and animation is driven by Eric Chahi's original 1991 bytecode — no level or script logic was reimplemented.</p>
+            </div>
+            <div class="card">
+              <h3>Perceptual Visual Fidelity</h3>
+              <p>Squeezing a 16-colour Amiga palette into 13 NES colours while keeping skin tones warm, subtitles legible, and 8&times;8 tile boundaries invisible.</p>
+            </div>
+            <div class="card">
+              <h3>Real-Time Playability</h3>
+              <p>Prioritising consistent gameplay speed over displaying every intermediate polygon frame, backed by automated headless playthrough &amp; skip regression tests.</p>
+            </div>
+            <div class="card">
+              <h3>Clean-Room &amp; Zero-Friction Distribution</h3>
+              <p>Zero copyrighted assets in Git, deterministic byte-identical Python/Go builds, and single-file static Go binaries that fetch, extract strings, and build ROMs without external tools.</p>
+            </div>
+          </div>
+        </section>
+
+        <!-- 7. WHAT WE CAN STILL IMPROVE -->
+        <section id="improvements">
+          <h2>7. Areas We Could Still Improve</h2>
+          <p>
+            The full 1991 game is already playable end-to-end on MMC5, but there are exciting technical frontiers left
+            to explore:
+          </p>
+          <ul>
+            <li><strong>DPCM Sample Support for Iconic Sound Effects:</strong> The 1 MB full-game ROM uses 95 of 128
+              banks — leaving <strong>33 free 8 KB banks (264 KB)</strong>! Select hero sound effects (explosions,
+              alien shouts, laser charge) could optionally use the 2A03 DMC channel (<code>$4010&ndash;$4015</code>)
+              alongside the sculpted pulse/triangle/noise sequencer.</li>
+            <li><strong>Even Faster 6502 Polygon Rasterisation:</strong> Adding a convex-quad / horizontal-trapezoid
+              fast path, unrolling common narrow spans, and tracking dirty tiles at finer granularity than full tile rows
+              could push heavy combat rooms from ~5&ndash;8 fps into double digits.</li>
+            <li><strong>Deep Gameplay Colour Profiling for Parts 16003&ndash;16007:</strong> Part 16002 benefits hugely
+              from <code>DEMO3.JOY</code> profiling every gameplay screen; adding lightweight scripted room walkers or
+              recorded input paths for the prison, caves, city, arena, and palace would give every late-game screen the
+              same hand-tailored Oklab colour plans.</li>
+            <li><strong>Broader Real-Hardware &amp; Flashcart Compatibility:</strong> Because MMC5 is absent from
+              EverDrive N8 Pro and PowerPak, an optional FPGA mapper core or a lower-spec mapper target (such as MMC3
+              with 4-colour global palettes and reduced ExRAM trickery) would let more people boot the ROM on original
+              consoles.</li>
+            <li><strong>Multi-Language String Tables:</strong> The Steam 20th Anniversary Edition ships French, German,
+              Spanish, and Italian localisations; extending the string extractor to support international releases and
+              accented NES font glyphs would open up non-English ROM builds.</li>
+            <li><strong>Optional Desktop GUI &amp; Automated Releases:</strong> Wrapping the Go library in a tiny
+              drag-and-drop desktop UI (and wiring GitHub Actions for tagged releases) would make building ROMs even
+              easier for retro gamers who prefer not to open a terminal.</li>
+          </ul>
+        </section>
+      </article>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div>
+        <strong>another-nes-go</strong> &mdash; Engineering Blog &amp; Technical Build Log.
+      </div>
+      <div>
+        <a href="index.html">&larr; Overview &amp; Install</a> &middot;
+        <a href="index.html#videos">Videos</a> &middot;
+        <a href="index.html#download">Download Binaries</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="site/app.js"></script>
+</body>
+</html>

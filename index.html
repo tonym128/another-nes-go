@@ -1,0 +1,549 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>another-nes-go — 1991 Another World Running Live on the NES</title>
+  <meta name="description" content="Convert the original 1991 Another World demo or Steam 20th Anniversary Edition Amiga files into a playable NES MMC5 ROM with a single zero-dependency Go binary.">
+  <link rel="stylesheet" href="site/styles.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="container nav-inner">
+      <a class="brand" href="index.html">
+        <span class="brand-badge">AW</span>
+        <span>
+          ANOTHER-NES<br>
+          <span class="brand-sub">Go Static Converter</span>
+        </span>
+      </a>
+      <nav class="nav-links" aria-label="Main navigation">
+        <a href="index.html" class="nav-screen active">Overview &amp; Install</a>
+        <a href="blog.html" class="nav-screen">Engineering Blog</a>
+        <a href="#videos">Videos</a>
+        <a href="#download">Download</a>
+        <a href="#build">How to Build</a>
+        <a href="#how-it-works">How It Runs on NES</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <!-- HERO -->
+    <section class="hero">
+      <div class="container hero-grid">
+        <div>
+          <div class="eyebrow">1991 Original Bytecode &bull; 1983 NES Hardware</div>
+          <h1><span class="accent">Another World</span> running its original VM live on the NES.</h1>
+          <p class="hero-lead">
+            No gameplay code was rewritten. <strong>awnes</strong> packs Eric Chahi's original 1991 bytecode, polygons,
+            bitmaps, music, and sound effects into a real MMC5 NES ROM — powered by a custom 6502 virtual machine and
+            shipped as a single zero-dependency static Go binary.
+          </p>
+          <div class="cta-row">
+            <a class="btn btn-primary" href="#download">Download Static Binary</a>
+            <a class="btn btn-secondary" href="#videos">Watch Explainer &amp; Intro</a>
+            <a class="btn btn-amber" href="blog.html">Read the Engineering Blog &rarr;</a>
+          </div>
+          <div class="stats-strip">
+            <div class="stat-box">
+              <div class="stat-val">1.79 MHz</div>
+              <div class="stat-lbl">6502 CPU running 27 VM opcodes &amp; 64 threads</div>
+            </div>
+            <div class="stat-box">
+              <div class="stat-val">13 Colours</div>
+              <div class="stat-lbl">Per-tile MMC5 ExRAM palettes + Oklab solver</div>
+            </div>
+            <div class="stat-box">
+              <div class="stat-val">1 MB MMC5</div>
+              <div class="stat-lbl">256 KB demo / 1024 KB full Amiga game</div>
+            </div>
+            <div class="stat-box">
+              <div class="stat-val">0 Deps</div>
+              <div class="stat-lbl">Single Go binary — runtime &amp; configs embedded</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="hero-art" aria-label="Vector skyline illustration of Another World on NES">
+          <svg viewBox="0 0 420 270" xmlns="http://www.w3.org/2000/svg" role="img">
+            <defs>
+              <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="#0b1026"/>
+                <stop offset="55%" stop-color="#1a2956"/>
+                <stop offset="100%" stop-color="#2c3e78"/>
+              </linearGradient>
+              <linearGradient id="bolt" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stop-color="#ffffff"/>
+                <stop offset="50%" stop-color="#48dbfb"/>
+                <stop offset="100%" stop-color="#a29bfe"/>
+              </linearGradient>
+            </defs>
+            <!-- Outer NES TV bezel -->
+            <rect x="6" y="6" width="408" height="258" rx="10" fill="#05070e" stroke="#263759" stroke-width="2"/>
+            <!-- 160x96 active window scaled inside 256x240 frame -->
+            <rect x="46" y="42" width="328" height="176" fill="url(#sky)" stroke="#385080" stroke-width="1.5"/>
+            <!-- Distant alien mountains (polygon style) -->
+            <polygon points="46,162 110,118 168,144 235,96 305,134 374,112 374,218 46,218" fill="#131c3b"/>
+            <polygon points="46,184 132,148 214,174 288,136 374,168 374,218 46,218" fill="#0c1229"/>
+            <!-- Lightning flash polygon -->
+            <polygon points="248,42 264,42 246,96 266,96 232,162 244,108 228,108" fill="url(#bolt)" opacity="0.92"/>
+            <!-- Water reflection band -->
+            <rect x="46" y="188" width="328" height="30" fill="#09152c"/>
+            <line x1="210" y1="196" x2="262" y2="196" stroke="#48dbfb" stroke-width="2" opacity="0.7"/>
+            <line x1="222" y1="204" x2="250" y2="204" stroke="#48dbfb" stroke-width="1.5" opacity="0.45"/>
+            <!-- Sprite subtitle bar -->
+            <rect x="108" y="172" width="204" height="18" rx="3" fill="#05070e" opacity="0.72"/>
+            <text x="210" y="185" text-anchor="middle" fill="#f7b731" font-family="monospace" font-size="11" font-weight="bold">PEANUT 3000 // MMC5 VM</text>
+            <!-- Top/Bottom NES border labels -->
+            <text x="46" y="29" fill="#6f82a3" font-family="monospace" font-size="10">NES 256x240 FRAME &bull; 160x96 WINDOW (240 TILES)</text>
+            <text x="46" y="242" fill="#48dbfb" font-family="monospace" font-size="10">SCANLINE 160 IRQ &rarr; 3 TILE ROWS / FRAME TO CHR-RAM</text>
+          </svg>
+          <div class="hero-art-cap">
+            <span>60 Hz NTSC &bull; Mapper 5 (MMC5)</span>
+            <span>Byte-identical to Python ref</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- VIDEOS -->
+    <section id="videos">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-kicker">See &amp; Hear It Running</div>
+          <h2>Technical Explainer &amp; Real NES Capture</h2>
+          <p>
+            Watch the 2-minute breakdown of how the 6502 VM, MMC5 hardware tricks, Oklab colour-plan solver, and
+            2A03+MMC5 audio engine work — followed by a full unedited capture of the 1991 intro cinematic playing live on the NES ROM.
+          </p>
+        </div>
+
+        <div class="video-grid">
+          <article class="video-card">
+            <div class="video-wrap">
+              <video controls preload="metadata" poster="media/poster-explainer.jpg">
+                <source src="media/another-nes-explainer.mp4" type="video/mp4">
+                Your browser cannot play MP4 video. <a href="media/another-nes-explainer.mp4">Download the explainer video</a>.
+              </video>
+            </div>
+            <div class="video-meta">
+              <h3>
+                <span>2-Minute Technical Explainer</span>
+                <span class="tag">Narrated</span>
+              </h3>
+              <p>
+                Walks through the offline ByteKiller &amp; colour-plan converter, 6502 polygon rasteriser, MMC5 ExRAM
+                double-buffering, scanline-160 IRQ uploads, deferred drawing records, and 2A03+MMC5 audio synthesis.
+              </p>
+            </div>
+          </article>
+
+          <article class="video-card">
+            <div class="video-wrap">
+              <video controls preload="metadata" poster="media/poster-intro.jpg">
+                <source src="media/another-intro.mp4" type="video/mp4">
+                Your browser cannot play MP4 video. <a href="media/another-intro.mp4">Download the intro recording</a>.
+              </video>
+            </div>
+            <div class="video-meta">
+              <h3>
+                <span>Full 1991 Intro on NES</span>
+                <span class="tag tag-amber">60 Hz Capture</span>
+              </h3>
+              <p>
+                Recorded directly from the headless cycle-accurate emulator running <code>another.nes</code> with live
+                2A03 + MMC5 square-wave music and sculpted multi-voice sound effects — car arrival, elevator, Peanut 3000 terminal, and lightning strike.
+              </p>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- DOWNLOAD & INSTALL -->
+    <section id="download">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-kicker">Step 1 &bull; Install</div>
+          <h2>Download the Standalone Go Binary</h2>
+          <p>
+            Every binary in <code>release/</code> is statically compiled with the 6502 runtime and both
+            <code>demo</code> / <code>full</code> configs embedded inside. You do <strong>not</strong> need Python,
+            <code>cc65</code>, <code>make</code>, or a Git clone — just download one file for your OS.
+          </p>
+        </div>
+
+        <div class="grid-5">
+          <a class="dl-card" href="release/awnes-linux-amd64" download>
+            <div>
+              <div class="dl-os">Linux</div>
+              <div class="dl-arch">x86_64 (64-bit static ELF)</div>
+            </div>
+            <div class="dl-file">awnes-linux-amd64 &darr;</div>
+          </a>
+          <a class="dl-card" href="release/awnes-linux-arm64" download>
+            <div>
+              <div class="dl-os">Linux ARM64</div>
+              <div class="dl-arch">aarch64 (Raspberry Pi / ARM)</div>
+            </div>
+            <div class="dl-file">awnes-linux-arm64 &darr;</div>
+          </a>
+          <a class="dl-card" href="release/awnes-darwin-arm64" download>
+            <div>
+              <div class="dl-os">macOS Apple Silicon</div>
+              <div class="dl-arch">arm64 (M1 / M2 / M3 / M4)</div>
+            </div>
+            <div class="dl-file">awnes-darwin-arm64 &darr;</div>
+          </a>
+          <a class="dl-card" href="release/awnes-darwin-amd64" download>
+            <div>
+              <div class="dl-os">macOS Intel</div>
+              <div class="dl-arch">x86_64</div>
+            </div>
+            <div class="dl-file">awnes-darwin-amd64 &darr;</div>
+          </a>
+          <a class="dl-card" href="release/awnes-windows-amd64.exe" download>
+            <div>
+              <div class="dl-os">Windows</div>
+              <div class="dl-arch">x86_64 (64-bit EXE)</div>
+            </div>
+            <div class="dl-file">awnes-windows-amd64.exe &darr;</div>
+          </a>
+        </div>
+
+        <div class="callout" style="margin-top: 20px;">
+          <strong>Checksums &amp; Source:</strong> Verify downloads with
+          <a href="release/SHA256SUMS.txt"><code>release/SHA256SUMS.txt</code></a>.
+          Prefer compiling from source? With Go 1.24+, run <code>go build -o awnes ./cmd/awnes</code>.
+          On macOS, if Gatekeeper prompts for an unsigned binary, run <code>xattr -d com.apple.quarantine awnes-darwin-*</code>.
+        </div>
+      </div>
+    </section>
+
+    <!-- SIMPLE BUILD INSTRUCTIONS -->
+    <section id="build">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-kicker">Step 2 &bull; Build Your ROM</div>
+          <h2>Simple Instructions: Demo &amp; Full Game</h2>
+          <p>
+            Because the original game assets are copyrighted, this repository contains <strong>no game data, text tables, or ROMs</strong>.
+            Choose your OS below and run two commands — <code>awnes</code> fetches/extracts the resource banks and builds
+            <code>config/strings.json</code> directly from your copy of the game automatically.
+          </p>
+        </div>
+
+        <div class="tabs" role="tablist" aria-label="Operating system">
+          <button class="tab-btn active" data-os="linux" type="button">Linux</button>
+          <button class="tab-btn" data-os="macos" type="button">macOS</button>
+          <button class="tab-btn" data-os="windows" type="button">Windows</button>
+        </div>
+
+        <div class="grid-2">
+          <!-- DEMO CARD -->
+          <div class="card">
+            <h3>Option A &mdash; 1991 Shareware Demo (<code>another.nes</code>, 256 KB)</h3>
+            <p>
+              Uses the official 1991 Interplay / Delphine shareware DOS demo
+              (<strong>Out Of This World Demo</strong>), freely archived on the Internet Archive:
+            </p>
+            <p>
+              <a class="btn btn-secondary" href="https://archive.org/details/msdos_OOTWDEMO_shareware" target="_blank" rel="noopener">
+                Open 1991 Demo on Internet Archive &nearr;
+              </a>
+            </p>
+            <ol class="step-list">
+              <li><strong>Download &amp; extract automatically:</strong> <code>fetch-demo</code> downloads <code>OOTWDEMO.zip</code>, extracts <code>MEMLIST.BIN</code>, <code>BANK01/02/05/06/0D</code>, and <code>DEMO3.JOY</code> into <code>data/</code>, and unpacks <code>OOTWDEMO.EXE</code> (LZEXE 0.91 + EXEPACK) to generate <code>config/strings.json</code>.</li>
+              <li><strong>Convert to NES ROM:</strong> builds the 256 KB MMC5 ROM with the intro cinematic (part 16001) and full playable opening cave/pool/beast sequence (part 16002).</li>
+            </ol>
+            <div class="code-block">
+              <button class="copy-btn" type="button">Copy</button>
+              <pre id="cmd-demo"></pre>
+            </div>
+          </div>
+
+          <!-- FULL GAME CARD -->
+          <div class="card">
+            <h3>Option B &mdash; Full Game (<code>another-full.nes</code>, 1 MB)</h3>
+            <p>
+              Uses the original Amiga floppy images (<code>Bonus/rom Amiga/*.adf</code>) bundled inside the official
+              <strong>Another World &mdash; 20th Anniversary Edition</strong> on Steam:
+            </p>
+            <p>
+              <a class="btn btn-amber" href="https://store.steampowered.com/app/233550/Another_World__20th_Anniversary_Edition/" target="_blank" rel="noopener">
+                Another World: 20th Anniversary Edition on Steam &nearr;
+              </a>
+            </p>
+            <ol class="step-list">
+              <li><strong>Install the game in Steam</strong> (appid <code>233550</code>). <code>fetch-full</code> auto-detects your Steam library on Linux, macOS, and Windows, reads both Amiga OFS/FFS floppy images, extracts <code>MEMLIST.BIN</code> + 12 banks to <code>data-full/</code>, verifies all 144 resources with ByteKiller, and extracts all 131 Amiga strings (including level access codes) into <code>config/strings.json</code>.</li>
+              <li><strong>Convert to NES ROM:</strong> packs all 9 parts (16001&ndash;16009), both music modules, all 81 SFX, and the Select Access Code screen into a 1 MB MMC5 ROM.</li>
+            </ol>
+            <div class="code-block">
+              <button class="copy-btn" type="button">Copy</button>
+              <pre id="cmd-full"></pre>
+            </div>
+            <p style="font-size: 0.88rem; color: var(--text-muted);">
+              Have the Steam folder or Amiga <code>.adf</code> files in a custom location (e.g. GOG)? Pass <code>--from</code>:
+            </p>
+            <div class="code-block">
+              <button class="copy-btn" type="button">Copy</button>
+              <pre id="cmd-full-custom"></pre>
+            </div>
+          </div>
+        </div>
+
+        <div class="callout warn" style="margin-top: 24px;">
+          <strong>Legal &amp; Personal Use:</strong> <em>Another World</em> / <em>Out Of This World</em> is &copy; &Eacute;ric Chahi / Delphine Software / Dotemu / Interplay.
+          Both the 1991 shareware demo and your Steam copy are for <strong>personal, non-commercial home use only</strong> — build the ROM for yourself and do not redistribute the extracted data or compiled <code>.nes</code> files.
+          Fetching both versions automatically merges their string tables into <code>config/strings.json</code> (142 strings total).
+        </div>
+
+        <!-- PLAY & CONTROLS -->
+        <div class="grid-2" style="margin-top: 24px;">
+          <div class="card">
+            <h3>Step 3 &mdash; Play in an Emulator</h3>
+            <p>
+              Open <code>another.nes</code> or <code>another-full.nes</code> in an NTSC (60 Hz) NES emulator with full
+              <strong>MMC5 + 8 KB CHR-RAM + 32 KB PRG-RAM</strong> support:
+            </p>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr><th>Emulator</th><th>Status</th></tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td><a href="https://www.mesen.ca/" target="_blank" rel="noopener"><strong>Mesen 2</strong></a></td>
+                    <td><strong>Recommended &amp; verified</strong> &mdash; accurate MMC5, ExRAM, IRQ, and 2A03+MMC5 audio. Use 2&times; or 3&times; integer scaling.</td>
+                  </tr>
+                  <tr>
+                    <td><a href="https://fceux.com/" target="_blank" rel="noopener"><strong>FCEUX</strong></a></td>
+                    <td>Full MMC5 + CHR-RAM support.</td>
+                  </tr>
+                  <tr>
+                    <td><strong>ares v148</strong></td>
+                    <td>Not supported (upstream ares MMC5 board does not allocate CHR-RAM and crashes on first fetch).</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3>NES Controller Mapping</h3>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr><th>Button</th><th>Action</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td><code>D-pad</code></td><td>Move Lester &mdash; Up swims/jumps, Down crouches, Left/Right walk &amp; run</td></tr>
+                  <tr><td><code>A</code></td><td>Action (kick, laser gun, shield, confirm menus/end screens)</td></tr>
+                  <tr><td><code>B</code></td><td>Jump / swim up (mirrors the original's second button)</td></tr>
+                  <tr><td><code>Hold Start (3s)</code></td><td>Displays a 3-2-1 sprite countdown and skips the intro (16001 &rarr; 16002, and ending 16007 &rarr; 16001)</td></tr>
+                  <tr><td><code>Select</code></td><td>Opens the Access Code screen (part 16008) in the full-game ROM</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- HOW IT RUNS ON THE NES -->
+    <section id="how-it-works">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-kicker">Architecture</div>
+          <h2>How a 1991 Vector Game Runs on a 1983 NES</h2>
+          <p>
+            Instead of rewriting <em>Another World</em> in 6502 assembly, <strong>another-nes</strong> splits the problem into
+            an offline optimising converter (Go/Python) and a compact 6502 virtual machine running on an MMC5 cartridge.
+          </p>
+        </div>
+
+        <!-- Architecture SVG Diagram -->
+        <div class="diagram-box" aria-label="Architecture diagram from 1991 data to NES PPU and APU">
+          <svg viewBox="0 0 980 280" xmlns="http://www.w3.org/2000/svg">
+            <defs>
+              <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#48dbfb"/>
+              </marker>
+              <marker id="arrA" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#f7b731"/>
+              </marker>
+            </defs>
+
+            <!-- Box 1: Source Data -->
+            <rect x="14" y="34" width="186" height="212" rx="10" fill="#121a2c" stroke="#344a75" stroke-width="1.5"/>
+            <text x="107" y="60" text-anchor="middle" fill="#f7b731" font-family="monospace" font-size="11" font-weight="bold">1. ORIGINAL 1991 DATA</text>
+            <text x="28" y="88" fill="#e6edf8" font-family="monospace" font-size="12">MEMLIST.BIN</text>
+            <text x="28" y="108" fill="#9db0cf" font-family="sans-serif" font-size="11.5">Resource directory</text>
+            <text x="28" y="136" fill="#e6edf8" font-family="monospace" font-size="12">BANK01 .. BANK0D</text>
+            <text x="28" y="156" fill="#9db0cf" font-family="sans-serif" font-size="11.5">ByteKiller bytecode,</text>
+            <text x="28" y="172" fill="#9db0cf" font-family="sans-serif" font-size="11.5">polygons, bitmaps, SFX</text>
+            <text x="28" y="202" fill="#e6edf8" font-family="monospace" font-size="12">EXE String Table</text>
+            <text x="28" y="222" fill="#9db0cf" font-family="sans-serif" font-size="11.5">config/strings.json</text>
+
+            <!-- Arrow 1->2 -->
+            <line x1="200" y1="140" x2="236" y2="140" stroke="#48dbfb" stroke-width="2" marker-end="url(#arr)"/>
+
+            <!-- Box 2: Offline Go Converter -->
+            <rect x="242" y="20" width="222" height="240" rx="10" fill="#121a2c" stroke="#48dbfb" stroke-width="1.5"/>
+            <text x="353" y="46" text-anchor="middle" fill="#48dbfb" font-family="monospace" font-size="11" font-weight="bold">2. AWNES CONVERTER (GO)</text>
+            <rect x="256" y="60" width="194" height="36" rx="6" fill="#090e18" stroke="#23304d"/>
+            <text x="353" y="82" text-anchor="middle" fill="#e6edf8" font-family="monospace" font-size="11.5">ByteKiller 1.3 Unpacker</text>
+            <rect x="256" y="104" width="194" height="44" rx="6" fill="#090e18" stroke="#23304d"/>
+            <text x="353" y="123" text-anchor="middle" fill="#e6edf8" font-family="monospace" font-size="11.5">Offline VM Colour Profiler</text>
+            <text x="353" y="140" text-anchor="middle" fill="#9db0cf" font-family="sans-serif" font-size="10.5">Oklab per-scene palette plans</text>
+            <rect x="256" y="156" width="194" height="44" rx="6" fill="#090e18" stroke="#23304d"/>
+            <text x="353" y="175" text-anchor="middle" fill="#e6edf8" font-family="monospace" font-size="11.5">Audio &amp; Bitmap Compiler</text>
+            <text x="353" y="192" text-anchor="middle" fill="#9db0cf" font-family="sans-serif" font-size="10.5">4-ch tracker + 81 SFX in 2.1 KB</text>
+            <rect x="256" y="208" width="194" height="38" rx="6" fill="#090e18" stroke="#23304d"/>
+            <text x="353" y="231" text-anchor="middle" fill="#f7b731" font-family="monospace" font-size="11.5">+ Embedded 6502 Runtime</text>
+
+            <!-- Arrow 2->3 -->
+            <line x1="464" y1="140" x2="500" y2="140" stroke="#48dbfb" stroke-width="2" marker-end="url(#arr)"/>
+
+            <!-- Box 3: 6502 VM & PRG-RAM -->
+            <rect x="506" y="20" width="214" height="240" rx="10" fill="#121a2c" stroke="#a29bfe" stroke-width="1.5"/>
+            <text x="613" y="46" text-anchor="middle" fill="#a29bfe" font-family="monospace" font-size="11" font-weight="bold">3. 6502 VM + MMC5 RAM</text>
+            <text x="520" y="72" fill="#e6edf8" font-family="monospace" font-size="11.5">Bytecode Interpreter</text>
+            <text x="520" y="88" fill="#9db0cf" font-family="sans-serif" font-size="11">27 opcodes, 64 threads, 256 vars</text>
+            <text x="520" y="114" fill="#e6edf8" font-family="monospace" font-size="11.5">Deferred Draw Queue</text>
+            <text x="520" y="130" fill="#9db0cf" font-family="sans-serif" font-size="11">10-byte records on pages 1&ndash;3</text>
+            <text x="520" y="156" fill="#e6edf8" font-family="monospace" font-size="11.5">4 &times; 8 KB PRG-RAM ($5113)</text>
+            <text x="520" y="172" fill="#9db0cf" font-family="sans-serif" font-size="11">160&times;96 planar work pages +</text>
+            <text x="520" y="186" fill="#9db0cf" font-family="sans-serif" font-size="11">240-byte tile palette maps</text>
+            <text x="520" y="214" fill="#f7b731" font-family="monospace" font-size="11.5">MMC5 $5205/$5206 Mul</text>
+            <text x="520" y="230" fill="#9db0cf" font-family="sans-serif" font-size="11">8&times;8&rarr;16 hw multiply for edges</text>
+
+            <!-- Arrows 3->4 -->
+            <line x1="720" y1="92" x2="756" y2="92" stroke="#48dbfb" stroke-width="2" marker-end="url(#arr)"/>
+            <line x1="720" y1="210" x2="756" y2="210" stroke="#f7b731" stroke-width="2" marker-end="url(#arrA)"/>
+
+            <!-- Box 4: NES PPU + APU -->
+            <rect x="762" y="20" width="204" height="148" rx="10" fill="#121a2c" stroke="#2ed573" stroke-width="1.5"/>
+            <text x="864" y="46" text-anchor="middle" fill="#2ed573" font-family="monospace" font-size="11" font-weight="bold">4A. PPU VIDEO (60 Hz)</text>
+            <text x="776" y="72" fill="#e6edf8" font-family="monospace" font-size="11.5">Scanline 160 IRQ ($5203)</text>
+            <text x="776" y="88" fill="#9db0cf" font-family="sans-serif" font-size="11">Unrolled CHR-RAM upload</text>
+            <text x="776" y="102" fill="#9db0cf" font-family="sans-serif" font-size="11">(3 dirty tile rows / frame)</text>
+            <text x="776" y="126" fill="#e6edf8" font-family="monospace" font-size="11.5">MMC5 ExRAM ($5104 = 1)</text>
+            <text x="776" y="142" fill="#9db0cf" font-family="sans-serif" font-size="11">Per-tile palette + page flip</text>
+            <text x="776" y="156" fill="#9db0cf" font-family="sans-serif" font-size="11">+ 8&times;8 drop-shadow sprites</text>
+
+            <rect x="762" y="180" width="204" height="80" rx="10" fill="#121a2c" stroke="#f7b731" stroke-width="1.5"/>
+            <text x="864" y="204" text-anchor="middle" fill="#f7b731" font-family="monospace" font-size="11" font-weight="bold">4B. 2A03 + MMC5 AUDIO</text>
+            <text x="776" y="226" fill="#9db0cf" font-family="sans-serif" font-size="11">4 pulse music channels + $F4</text>
+            <text x="776" y="242" fill="#9db0cf" font-family="sans-serif" font-size="11">Pulse/Tri/Noise SFX sequencer</text>
+          </svg>
+        </div>
+
+        <div class="grid-3">
+          <div class="card">
+            <h3>Unmodified 1991 Bytecode</h3>
+            <p>
+              Eric Chahi designed <em>Another World</em> around a custom 27-opcode VM so the game could be ported across
+              machines without rewriting scripts. Our 6502 engine implements those exact opcodes, 64 concurrent script
+              threads, 256 16-bit variables, and polygon streams directly from the original banks.
+            </p>
+          </div>
+          <div class="card">
+            <h3>13 Colours via MMC5 ExRAM</h3>
+            <p>
+              Normally the NES restricts palettes to 16&times;16-pixel attribute blocks. MMC5 extended attribute mode
+              (<code>$5104 = 1</code>) assigns an independent palette and 4 KB CHR bank to every <strong>8&times;8 tile</strong> —
+              giving 13 simultaneous colours (backdrop + 4&times;3) and tear-free double-buffering in a single ExRAM flip.
+            </p>
+          </div>
+          <div class="card">
+            <h3>Real-Time Pacing &amp; Deferred Draws</h3>
+            <p>
+              Draws onto off-screen pages 1&ndash;3 are recorded as compact 10-byte records instead of rasterised
+              immediately. If the 1.79 MHz CPU falls behind <code>VAR_PAUSE</code> (&times; 20 ms), late frames are
+              skipped cleanly at near-zero cost so game physics, cutscenes, and music cues stay in real time.
+            </p>
+          </div>
+          <div class="card">
+            <h3>Scanline-160 Upload IRQ</h3>
+            <p>
+              The 320&times;200 viewport scales to a 160&times;96 window (20&times;12 = 240 tiles) centred at rows 8&ndash;19.
+              Right below the window on scanline 160, an MMC5 IRQ disables rendering early, buying extra PPU bandwidth
+              so unrolled code streams up to 3 changed tile rows per frame to 8 KB CHR-RAM.
+            </p>
+          </div>
+          <div class="card">
+            <h3>Per-Scene Oklab Colour Plans</h3>
+            <p>
+              At build time, the converter executes the game in an offline VM to observe which of the original 16 colours
+              actually share 8&times;8 tiles in each scene. An Oklab perceptual solver builds per-palette slot plans and
+              64-entry next-palette transition tables so muted warm tones (skin, wood, rust) stay true instead of turning grey.
+            </p>
+          </div>
+          <div class="card">
+            <h3>4-Channel Music &amp; 81 Synth SFX</h3>
+            <p>
+              Both Amiga tracker modules convert into four square-wave channels split across the NES 2A03 and MMC5's
+              two extra pulse channels, updating script mark variable <code>$F4</code> in lockstep. All 81 raw PCM sound
+              effects are rebuilt as multi-voice pulse, triangle, and sculpted noise scripts fitting in just 2.1 KB.
+            </p>
+          </div>
+        </div>
+
+        <!-- Hardware Spec Table -->
+        <div class="card" style="margin-top: 24px;">
+          <h3>Real Cartridge / FPGA Hardware Specification</h3>
+          <p>
+            Mainstream flashcarts (EverDrive N8 / N8 Pro, PowerPak) do not implement full MMC5 ExRAM + CHR-RAM + multiplier +
+            IRQ, so running on original console hardware requires a custom MMC5 repro board or FPGA mapper wired to this spec:
+          </p>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>Subsystem</th><th>Requirement</th></tr>
+              </thead>
+              <tbody>
+                <tr><td>Header &amp; Mapper</td><td>NES 2.0 header (iNES 1.0 compatible bytes 0&ndash;7), Mapper 5 (MMC5), NTSC 60 Hz</td></tr>
+                <tr><td>PRG ROM</td><td>Demo: 256 KB (32 &times; 8 KB banks) &middot; Full game: 1024 KB (128 &times; 8 KB banks, 95 used)</td></tr>
+                <tr><td>PRG Banking</td><td>Mode 3 (<code>$5100 = 3</code>): four 8 KB windows at <code>$8000/$A000/$C000/$E000</code> via <code>$5114&ndash;$5117</code></td></tr>
+                <tr><td>PRG-RAM</td><td>32 KB SRAM (EWROM style): <code>$5113</code> selects work pages 0&ndash;3 at <code>$6000&ndash;$7FFF</code> (scratch, no battery)</td></tr>
+                <tr><td>CHR &amp; ExRAM</td><td>8 KB CHR-RAM (mode 0) + 1 KB MMC5 ExRAM in extended attribute mode (<code>$5104 = 1</code>)</td></tr>
+                <tr><td>Peripherals</td><td>8&times;8&rarr;16 hardware multiplier (<code>$5205/$5206</code>), scanline IRQ (<code>$5203/$5204</code>), MMC5 pulse audio</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- CTA Banner to Engineering Blog -->
+        <div class="card" style="margin-top: 28px; display: flex; align-items: center; justify-content: space-between; gap: 20px; flex-wrap: wrap; border-color: var(--cyan);">
+          <div>
+            <div class="section-kicker" style="margin-bottom: 4px;">Deep Dive &bull; Screen 2</div>
+            <h3 style="margin: 0 0 6px;">Read the Engineering Blog &amp; Build Log</h3>
+            <p style="margin: 0;">
+              Follow the full stage-by-stage build history, 6502 optimisations, bugs encountered and fixed, and where we can push it further.
+            </p>
+          </div>
+          <a class="btn btn-primary" href="blog.html">Open Engineering Blog &rarr;</a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div>
+        <strong>another-nes-go</strong> &mdash; Standalone Go converter for <em>Another World</em> on NES (MMC5).
+      </div>
+      <div>
+        <a href="index.html">Overview</a> &middot;
+        <a href="blog.html">Engineering Blog</a> &middot;
+        <a href="https://archive.org/details/msdos_OOTWDEMO_shareware" target="_blank" rel="noopener">1991 Demo</a> &middot;
+        <a href="https://store.steampowered.com/app/233550/Another_World__20th_Anniversary_Edition/" target="_blank" rel="noopener">Steam 20th Anniversary Edition</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="site/app.js"></script>
+</body>
+</html>

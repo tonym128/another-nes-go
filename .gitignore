@@ -1,0 +1,18 @@
+# Never commit copyrighted game data, extracted strings, or built ROMs
+data/
+data-full/
+config/strings.json
+MEMLIST.BIN
+memlist.bin
+BANK*
+bank0*
+*.JOY
+*.joy
+*.nes
+*.NES
+
+# Local build scratch
+/gen/
+/awnes
+/awnes.exe
+.DS_Store
