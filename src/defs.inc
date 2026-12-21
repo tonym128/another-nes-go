@@ -25,12 +25,13 @@ EXRAM        = $5C00   ; MMC5 ExRAM: extended attributes (palette << 6 | 4 KB CH
 MMC5_IRQST   = $5204
 
 ; ROM layout (8 KB banks): 0 util, 1-4 upload code, 5 directory,
-; 6..size-2 game data (up to 121 banks = 1 MB MMC5 ROM), last bank fixed runtime.
+; 6..size-2 game data & DPCM banks (up to 121 banks = 1 MB MMC5 ROM), last bank fixed runtime.
+; MMC5_BANKC ($C000-$DFFF) is reserved exclusively for 2A03 DPCM sample playback.
 UTIL_BANK   = 0        ; util code, runs at $8000
-UPLOAD_BANK = 1        ; 4 banks of generated upload code, run at $C000
-DIR_BANK    = 5        ; directory written by the converter, read at $C000
+UPLOAD_BANK = 1        ; 4 banks of generated upload code, run at $A000
+DIR_BANK    = 5        ; directory written by the converter, read at $A000
 ROM         = $80      ; MMC5 bank register: ROM, not RAM
-UTIL_A      = $2000    ; util bank data seen at $A000 (draw_at maps it there)
+UTIL_A      = $2000    ; util bank data seen at $A000 (rasteriser maps it there)
 
 ; Screen: the VM's 320x200 pages are drawn at 160x96 in 4 colours.
 SCR_W     = 160
@@ -54,21 +55,22 @@ JOY_START  = $10       ; Start in the joy byte (bit-reversed pad, see read_input
 JOY_SELECT = $20       ; Select: open the access-code screen (part 16008) when present
 MAX_DROPS   = 15       ; frames dropped in a row before one is shown anyway
 
-; Directory (bank DIR_BANK at $C000), written by tools/awnes.py
-DIR_MAGIC     = $C000  ; "AWNS"
-DIR_FIRSTPART = $C004  ; part index (part number - 16000)
-DIR_NINIT     = $C005  ; count of initial variables
-DIR_INIT      = $C006  ; address of (var, lo, hi) triples
-DIR_STRCOUNT  = $C008  ; number of strings
-DIR_STRTAB    = $C00A  ; address of (idlo, idhi, addrlo, addrhi) entries, sorted
-DIR_MUSIC     = $C00C  ; address of (reslo, reshi, bank) music entries, $FFFF ends
-DIR_SKIP      = $C00E  ; hold Start to skip: part index it works in, part it goes to ($FF none)
-DIR_PARTS     = $C010  ; 16 entries of 8 bytes:
+; Directory (bank DIR_BANK at $A000), written by the converter
+DIR_MAGIC     = $A000  ; "AWNS"
+DIR_FIRSTPART = $A004  ; part index (part number - 16000)
+DIR_NINIT     = $A005  ; count of initial variables
+DIR_INIT      = $A006  ; address of (var, lo, hi) triples
+DIR_STRCOUNT  = $A008  ; number of strings
+DIR_STRTAB    = $A00A  ; address of (idlo, idhi, addrlo, addrhi) entries, sorted
+DIR_MUSIC     = $A00C  ; address of (reslo, reshi, bank) music entries, $FFFF ends
+DIR_SKIP      = $A00E  ; hold Start to skip: part index it works in, part it goes to ($FF none)
+DIR_PARTS     = $A010  ; 16 entries of 8 bytes:
 ;  +0 code bank, +1 cinematic poly bank, +2 video2 poly bank, +3 pal bank (0 = absent)
-;  +4,+5 palette block address in pal bank ($C000-$DFFF)
+;  +4,+5 palette block address in pal bank ($A000-$BFFF)
 ;  +6,+7 bitmap list address in DIR_BANK ((resource, bank) pairs, $FF ends)
-DIR_SFX       = $C090  ; address of (res, note0+32, dur, sweep, flags) SFX table, $FF ends
-DIR_SKIPTAB   = $C092  ; 16 bytes: per-part hold-Start skip target ($FF none)
+DIR_SFX       = $A090  ; address of (res, note0+32, dur, sweep, flags) SFX table, $FF ends
+DIR_SKIPTAB   = $A092  ; 16 bytes: per-part hold-Start skip target ($FF none)
+DIR_DPCM      = $A0A2  ; address of (res, bank, addr64, len16, rate_flags) DPCM table, $FF ends
 
 ; VM variables the engine itself writes
 VAR_RANDOM   = $3C
@@ -132,8 +134,8 @@ color:     .res 1
 zoom:      .res 2
 ptx:       .res 2
 pty:       .res 2
-pp:        .res 2      ; polygon data pointer in $C000-$DFFF
-pbank:     .res 1      ; ROM bank mapped at $C000 for polygon data
+pp:        .res 2      ; polygon data pointer in $A000-$BFFF
+pbank:     .res 1      ; ROM bank mapped at $A000 for polygon data
 pseg:      .res 1      ; first bank of the polygon segment in use
 bbw:       .res 2
 bbh:       .res 2
@@ -180,7 +182,7 @@ cm_lo:     .res 1      ; tile rows to copy (bit n = row n)
 cm_hi:     .res 1
 cjmp:      .res 2      ; copy_rows' jump vector
 up_next:   .res 1
-snd_ptr:   .res 2      ; music: next row in the bank at $C000
+snd_ptr:   .res 2      ; music: next row in the bank at $A000
 snd_tp:    .res 2      ; music: scratch pointer
 snd_fl:    .res 1
 ; sprite subtitles: per page, the short text shown as sprites over it
@@ -239,6 +241,9 @@ sfx_seq_ch:.res 1      ; VM channel 0-3 for active script
 sfx_tmp:   .res 1      ; NMI-safe SFX scratch
 sfx_tmp2:  .res 1      ; NMI-safe SFX scratch
 sfx_oneshot:.res 1     ; non-zero while running one-shot layered SFX
+; --- DPCM SFX ---
+joy_tmp:    .res 1     ; NMI scratch for DMC-safe joypad double-read
+joy_prev:   .res 1     ; previous joypad sample for mismatch retry
 
 ; ---------------------------------------------------------------- RAM
 .segment "BSS"
@@ -308,3 +313,6 @@ sfx_t_ch:  .res 1      ; VM channel 0-3 that started this sound
 snd_m2_lo: .res 1      ; music ch 2 ($4000) timer shadow for restore after SFX
 snd_m2_hi: .res 1
 skip_map:  .res 16     ; per-part hold-Start skip target ($FF = not skippable)
+; --- DPCM SFX ---
+dpcm_active:.res 1     ; non-zero while a 2A03 DPCM hero SFX is playing
+dpcm_ch:    .res 1     ; VM channel 0-3 that triggered the active DPCM SFX

@@ -22,10 +22,12 @@ type PartReport struct {
 
 // Report is the converter's JSON report (the Python's report dict).
 type Report struct {
-	Parts     []PartReport
-	BanksUsed int
-	RomKB     int
-	DataBanks int
+	Parts       []PartReport
+	BanksUsed   int
+	RomKB       int
+	DataBanks   int
+	DPCMSamples int
+	DPCMBanks   int
 }
 
 // JSON renders the report exactly like Python's json.dump(report, indent=1)
@@ -65,8 +67,12 @@ func (r *Report) JSON() []byte {
 	b.WriteString(",\n \"banks\": {\n")
 	b.WriteString("  \"used\": " + strconv.Itoa(r.BanksUsed) + ",\n")
 	b.WriteString("  \"rom_kb\": " + strconv.Itoa(r.RomKB) + ",\n")
-	b.WriteString("  \"data_banks\": " + strconv.Itoa(r.DataBanks) + "\n")
-	b.WriteString(" }\n}")
+	b.WriteString("  \"data_banks\": " + strconv.Itoa(r.DataBanks))
+	if r.DPCMSamples > 0 || r.DPCMBanks > 0 {
+		b.WriteString(",\n  \"dpcm_samples\": " + strconv.Itoa(r.DPCMSamples))
+		b.WriteString(",\n  \"dpcm_banks\": " + strconv.Itoa(r.DPCMBanks))
+	}
+	b.WriteString("\n }\n}")
 	return []byte(b.String())
 }
 

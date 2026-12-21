@@ -197,19 +197,19 @@ nmi:
     beq @noex
     lda #0
     sta ex_pend
-    lda shC
+    lda shA
     pha
     lda sh6
     pha
     lda up_page
     sta MMC5_BANK6
     lda #ROM|UPLOAD_BANK+3
-    sta MMC5_BANKC
-    jsr $C000
+    sta MMC5_BANKA
+    jsr $A000
     pla
     sta MMC5_BANK6
     pla
-    sta MMC5_BANKC
+    sta MMC5_BANKA
 @noex:
     lda snd_on              ; music & SFX: one frame of the player (util bank)
     ora sfx_p_dur
@@ -217,7 +217,7 @@ nmi:
     ora sfx_n_dur
     ora sfx_seq_dur
     beq @nosnd
-    lda shC
+    lda shA
     pha
     lda #ROM|UTIL_BANK
     sta MMC5_BANK8
@@ -225,20 +225,41 @@ nmi:
     lda sh8
     sta MMC5_BANK8
     pla
-    sta MMC5_BANKC
+    sta MMC5_BANKA
 @nosnd:
-    ; joypad
+    ; DMC-safe joypad double-read (repeat until two consecutive reads match)
+    ldy #4
     lda #1
     sta JOY1
     lda #0
     sta JOY1
     ldx #8
-@joy:
+@joy1:
     lda JOY1
     lsr a
-    rol joy
+    rol joy_prev
     dex
-    bne @joy
+    bne @joy1
+@joy_loop:
+    lda #1
+    sta JOY1
+    lda #0
+    sta JOY1
+    ldx #8
+@joy2:
+    lda JOY1
+    lsr a
+    rol joy_tmp
+    dex
+    bne @joy2
+    lda joy_tmp
+    cmp joy_prev
+    beq @joy_ok
+    sta joy_prev
+    dey
+    bne @joy_loop
+@joy_ok:
+    sta joy
     ; hold Start to skip: count the frames Start is held in any skippable part
     ; (letting go starts again), show the seconds left, and at SKIP_FRAMES ask
     ; vm_frame to switch part. Shown from the next NMI.
@@ -311,7 +332,7 @@ irq:
     bne @up
     jmp @done
 @up:
-    lda shC
+    lda shA
     pha
     lda sh6
     pha
@@ -345,7 +366,7 @@ irq:
     eor rowbit_hi,x
     sta up_rows+1
     lda row_ubank,x
-    sta MMC5_BANKC
+    sta MMC5_BANKA
     lda row_uentry,x
     sta cjmp_irq+1
     lda #0
@@ -399,7 +420,7 @@ irq:
     pla
     sta MMC5_BANK6
     pla
-    sta MMC5_BANKC
+    sta MMC5_BANKA
 @done:
     pla
     tay
@@ -414,7 +435,7 @@ irq:
 row_ubank:  .byte ROM|UPLOAD_BANK, ROM|UPLOAD_BANK, ROM|UPLOAD_BANK, ROM|UPLOAD_BANK
             .byte ROM|UPLOAD_BANK+1, ROM|UPLOAD_BANK+1, ROM|UPLOAD_BANK+1, ROM|UPLOAD_BANK+1
             .byte ROM|UPLOAD_BANK+2, ROM|UPLOAD_BANK+2, ROM|UPLOAD_BANK+2, ROM|UPLOAD_BANK+2
-row_uentry: .byte $C0, $C8, $D0, $D8, $C0, $C8, $D0, $D8, $C0, $C8, $D0, $D8
+row_uentry: .byte $A0, $A8, $B0, $B8, $A0, $A8, $B0, $B8, $A0, $A8, $B0, $B8
 row_ppulo:  .byte <0, <320, <640, <960, <1280, <1600, <1920, <2240, <2560, <2880, <3200, <3520
 row_ppuhi:  .byte >0, >320, >640, >960, >1280, >1600, >1920, >2240, >2560, >2880, >3200, >3520
 
@@ -473,15 +494,15 @@ map_util:                   ; util code at $8000 (caller restores with map_code_
 
 map_dir:
     lda #ROM|DIR_BANK
-    sta shC
-    sta MMC5_BANKC
+    sta shA
+    sta MMC5_BANKA
     rts
 
 map_pal:
     lda pal_bank
     ora #ROM
-    sta shC
-    sta MMC5_BANKC
+    sta shA
+    sta MMC5_BANKA
     rts
 
 map_work:
@@ -2147,8 +2168,6 @@ op_draw_sprite:
 ; A = first bank of the segment, tmp0/tmp1 = offset; draw shape at ptx/pty
 draw_at:
     sta pseg
-    lda #ROM|UTIL_BANK      ; the rasteriser's tables (util bank) at $A000
-    sta MMC5_BANKA          ; while it draws
     jsr seek_poly
     lda #$FF
     sta color
@@ -2159,11 +2178,15 @@ draw_at:
     bne @a
     jmp map_code_banks
 @a:
-    lda shA
+    lda code_cur
+    clc
+    adc #1
+    ora #ROM
+    sta shA
     sta MMC5_BANKA
     rts
 
-; polygon pointer = segment pseg + offset tmp0/tmp1
+; polygon pointer = segment pseg + offset tmp0/tmp1 (mapped at $A000-$BFFF)
 seek_poly:
     lda tmp1
     lsr a
@@ -2175,11 +2198,11 @@ seek_poly:
     adc pseg
     sta pbank
     ora #ROM
-    sta shC
-    sta MMC5_BANKC
+    sta shA
+    sta MMC5_BANKA
     lda tmp1
     and #$1F
-    ora #$C0
+    ora #$A0
     sta pp+1
     lda tmp0
     sta pp
@@ -2192,16 +2215,16 @@ pfetch:                     ; next polygon byte -> A (keeps X)
     bne @r
     inc pp+1
     ldy pp+1
-    cpy #$E0
+    cpy #$C0
     bne @r
-    ldy #$C0
+    ldy #$A0
     sty pp+1
     inc pbank
     pha
     lda pbank
     ora #ROM
-    sta shC
-    sta MMC5_BANKC
+    sta shA
+    sta MMC5_BANKA
     pla
 @r:
     rts
@@ -2353,7 +2376,7 @@ draw_shape:
     cmp #64
     bne @cslow
     lda pp+1
-    cmp #$DF
+    cmp #$BF
     bcs @cslow
     lda tmp6
     pha
@@ -2465,8 +2488,8 @@ draw_shape:
     pla
     sta pbank
     ora #ROM
-    sta shC
-    sta MMC5_BANKC
+    sta shA
+    sta MMC5_BANKA
     pla
     sta pp+1
     pla
@@ -2497,7 +2520,7 @@ fill_polygon:
     cmp #64
     bne @bslow
     lda pp+1
-    cmp #$DF
+    cmp #$BF
     bcs @bslow
     ldy #0
     sty bbw+1
@@ -2609,7 +2632,7 @@ fill_polygon:
     cmp #64
     bne @slowv
     lda pp+1
-    cmp #$DF
+    cmp #$BF
     bcc @fastv
     lda nv
     asl a
@@ -2650,7 +2673,7 @@ fill_polygon:
     inx
     cpx nv
     bne @fv
-    tya                     ; pp += 2 * nv (stays below $E000)
+    tya                     ; pp += 2 * nv (stays below $C000)
     clc
     adc pp
     sta pp
@@ -2763,11 +2786,24 @@ fill_polygon:
     cmp #SCR_H
     bcs @off
     sta spy
-    jmp span
+    lda #ROM|UTIL_BANK      ; rasteriser tables at $A000 while drawing
+    sta shA
+    sta MMC5_BANKA
+    jsr span
+    jmp @poly_done
 @off:
     rts
 @strip:
-    jmp quad_strip
+    lda #ROM|UTIL_BANK      ; rasteriser tables at $A000 while drawing
+    sta shA
+    sta MMC5_BANKA
+    jsr quad_strip
+@poly_done:
+    lda pbank
+    ora #ROM
+    sta shA
+    sta MMC5_BANKA
+    rts
 
 ; colour index (0-15) -> c0/c1 plane bytes from the part's LUT
 color_planes:               ; colour index (0-15) -> plane bytes (even lines c0/c1,

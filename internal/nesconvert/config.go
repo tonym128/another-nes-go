@@ -23,6 +23,7 @@ type Config struct {
 	FirstPart      int
 	HasFirstPart   bool
 	ColourPlans    bool
+	DPCMSFX        bool
 	ProfileSeconds float64
 	ProfileDemo3   bool
 	ProfileWalkers bool
@@ -103,6 +104,12 @@ func ParseConfig(raw []byte, dir string) (*Config, error) {
 				return nil, err
 			}
 			cfg.ColourPlans = awbase.Truthy(v, true)
+		case "dpcm_sfx":
+			var v any
+			if err := dec.Decode(&v); err != nil {
+				return nil, err
+			}
+			cfg.DPCMSFX = awbase.Truthy(v, false)
 		case "profile_seconds":
 			var v any
 			if err := dec.Decode(&v); err != nil {

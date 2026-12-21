@@ -15,6 +15,10 @@ import (
 // cpuHz is the NTSC NES CPU clock (used by the sfx/music timer maths).
 const cpuHz = 1789773
 
+// dataBankBase is the CPU address where DIR_BANK, palette blocks, music and
+// bitmaps are mapped (MMC5_BANKA, keeping $C000-$DFFF exclusive to 2A03 DPCM).
+const dataBankBase = 0xA000
+
 // Convert makes an NES ROM from a data directory: the converted bytecode,
 // polygon data, palettes and bitmaps on the awnes 6502 runtime, an MMC5
 // board with 64 KB of PRG-RAM and 8 KB of CHR-RAM. Port of tools/awnes.py
@@ -77,7 +81,7 @@ func Convert(dataDir, outPath string, cfg *Config, rt nesruntime.Runtime,
 		if dpos+len(b) > awbase.Bank {
 			return 0, errors.New("directory bank is full (too many strings?)")
 		}
-		a := 0xC000 + dpos
+		a := dataBankBase + dpos
 		copy(directory[dpos:], b)
 		dpos += len(b)
 		return a, nil
@@ -96,7 +100,7 @@ func Convert(dataDir, outPath string, cfg *Config, rt nesruntime.Runtime,
 		}
 		for i := range palBanks {
 			if palBanks[i].used+len(b) <= awbase.Bank {
-				a := 0xC000 + palBanks[i].used
+				a := dataBankBase + palBanks[i].used
 				copy(palBanks[i].buf[palBanks[i].used:], b)
 				palBanks[i].used += len(b)
 				return palBanks[i].num, a, nil
@@ -110,7 +114,7 @@ func Convert(dataDir, outPath string, cfg *Config, rt nesruntime.Runtime,
 		}
 		copy(buf, b)
 		palBanks = append(palBanks, palBank{bnum, len(b), buf})
-		return bnum, 0xC000, nil
+		return bnum, dataBankBase, nil
 	}
 
 	report := &Report{}
@@ -395,7 +399,7 @@ func Convert(dataDir, outPath string, cfg *Config, rt nesruntime.Runtime,
 		}
 		tab = append(tab, byte(sid&0xFF), byte(sid>>8), byte(a&0xFF), byte(a>>8))
 	}
-	tabAddr := 0xC000 + dpos
+	tabAddr := dataBankBase + dpos
 	if len(tab) > 0 {
 		if tabAddr, err = dput(tab); err != nil {
 			return nil, err
@@ -406,11 +410,66 @@ func Convert(dataDir, outPath string, cfg *Config, rt nesruntime.Runtime,
 		v := iv.V & 0xFFFF
 		inits = append(inits, byte(iv.K), byte(v&0xFF), byte(v>>8))
 	}
-	initAddr := 0xC000 + dpos
+	initAddr := dataBankBase + dpos
 	if len(inits) > 0 {
 		if initAddr, err = dput(inits); err != nil {
 			return nil, err
 		}
+	}
+	// Optional 2A03 DPCM samples for iconic hero sound effects (packed into
+	// spare 8 KB banks up to the 128-bank / 1024 KB MMC5 limit).
+	var dpcmEntries []sfx.DPCMEntry
+	var dpcmBanks []sfx.DPCMBank
+	if cfg.DPCMSFX {
+		var dpcmSamples []sfx.DPCMSample
+		for _, r := range sortedKeys(sfxSet) {
+			if 0 <= r && r < 255 && r < len(data.Entries) && data.Entries[r].Type == awbase.RTSound {
+				raw, err := data.Load(r)
+				if err != nil {
+					continue
+				}
+				spec, ok := sfx.LookupHeroDPCM(r, raw)
+				if !ok {
+					continue
+				}
+				smp, err := sfx.EncodeHeroDPCM(spec, raw)
+				if err != nil {
+					log("  dpcm 0x%02X skipped: %s", r, err.Error())
+					continue
+				}
+				dpcmSamples = append(dpcmSamples, smp)
+			}
+		}
+		startBank := max(rom.Next, awbase.DirBank+1)
+		maxDPCMBanks := 128 - (startBank + 1) // reserve fixed bank
+		if maxDPCMBanks > 0 && len(dpcmSamples) > 0 {
+			var skipped int
+			dpcmEntries, dpcmBanks, skipped = sfx.PackDPCM(dpcmSamples, startBank, maxDPCMBanks)
+			for _, db := range dpcmBanks {
+				rom.Banks[db.Num] = db.Buf
+			}
+			rom.Next = startBank + len(dpcmBanks)
+			totalBytes := 0
+			for _, e := range dpcmEntries {
+				totalBytes += e.Bytes
+			}
+			log("  DPCM hero SFX: %d samples in %d banks (%d B payload%s)",
+				len(dpcmEntries), len(dpcmBanks), totalBytes,
+				func() string {
+					if skipped > 0 {
+						return fmt.Sprintf(", %d skipped for ROM cap", skipped)
+					}
+					return ""
+				}())
+			for _, e := range dpcmEntries {
+				log("    0x%02X %-30s bank=%2d off=$%04X len=%4d B rate=$%02X (%.0f Hz) flags=$%02X",
+					e.Res, e.Name, e.Bank, 0xC000+int(e.Addr64)*64, e.Bytes, e.Rate, sfx.DMCRateHz(e.Rate), e.Flags)
+			}
+		}
+	}
+	dpcmAddr, err := dput(sfx.BuildDPCMTable(dpcmEntries))
+	if err != nil {
+		return nil, err
 	}
 	copy(directory[0:4], "AWNS")
 	directory[4] = byte(first - 16000)
@@ -420,8 +479,9 @@ func Convert(dataDir, outPath string, cfg *Config, rt nesruntime.Runtime,
 	awbase.Le16(directory[10:12], tabAddr)
 	awbase.Le16(directory[12:14], musAddr)
 	awbase.Le16(directory[0x90:0x92], sfxAddr)
-	// hold Start to skip: per-part target table at $C092 ($FF none), plus
-	// legacy $C00E/$C00F pair
+	awbase.Le16(directory[0xA2:0xA4], dpcmAddr)
+	// hold Start to skip: per-part target table at $A092 ($FF none), plus
+	// legacy $A00E/$A00F pair
 	directory[14] = 0xFF
 	directory[15] = 0xFF
 	for i := 0x92; i < 0xA2; i++ {
@@ -487,6 +547,8 @@ func Convert(dataDir, outPath string, cfg *Config, rt nesruntime.Runtime,
 	report.BanksUsed = usedB
 	report.RomKB = size * 8
 	report.DataBanks = rom.Next - awbase.FirstData
+	report.DPCMSamples = len(dpcmEntries)
+	report.DPCMBanks = len(dpcmBanks)
 	log("  %d of %d banks used (%d KB ROM), %d data banks",
 		usedB, size, size*8, rom.Next-awbase.FirstData)
 	return report, nil

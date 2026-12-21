@@ -21,8 +21,9 @@ const (
 	tilesW = 20
 	winCol = 6 // --window-row N moves the window (2 = top, 8 = centred)
 
-	exramMode = 0x5104
-	rowStride = 0x800
+	exramMode  = 0x5104
+	rowStride  = 0x800
+	uploadBase = 0xA000 // upload0..3 banks run at $A000-$BFFF (keeps $C000-$DFFF free for DPCM)
 
 	skipTile    = 240
 	skipSeconds = 3
@@ -516,9 +517,10 @@ func genFastpage(gen string) error {
 }
 
 // genUpload writes the upload code banks: 0-2 hold the 12 tile-row routines
-// (20 tiles, 320 bytes each), four to a bank at $C000 + $800 x n; bank 3 the
+// (20 tiles, 320 bytes each), four to a bank at uploadBase ($A000) + $800 x n; bank 3 the
 // ExRAM writer the NMI runs at the flip.
 func genUpload(out string, winRow int) error {
+	_ = uploadBase
 	for k := range 3 {
 		code := make([]byte, 0x2000)
 		for i := range code {

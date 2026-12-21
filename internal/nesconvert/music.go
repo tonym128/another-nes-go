@@ -121,7 +121,7 @@ func ConvertMusic(mod []byte) ([]byte, error) {
 			}
 		}
 	}
-	addr := 0xC000 + len(head) + 2*len(slots)
+	addr := 0xA000 + len(head) + 2*len(slots)
 	var table []byte
 	for _, st := range streams {
 		table = append(table, byte(addr), byte(addr>>8))
