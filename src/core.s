@@ -783,8 +783,9 @@ get_pc:
     asl a
     sta tmp1
     lda ip+1
-    and #$1F
-    ora tmp1
+    and #$3F
+    clc
+    adc tmp1
     sta tmp1
     rts
 
