@@ -184,7 +184,6 @@ func cmdConvert(args []string) error {
 		return fmt.Errorf("--bake is off (the default), exact, shapes or all, not %q", ap.bake)
 	}
 
-
 	// runtime: the embedded banks, or --runtime DIR
 	var rt nesruntime.Runtime
 	if runtimeDir != "" {
