@@ -494,7 +494,9 @@ func PlanPart(part int, pals [32][16]awbase.RGB, prof *awvm.Profile, zero []int,
 			}
 		}
 		st, _ := prof.Pals.Get(awvm.PartPal{Part: part, Pal: p})
-		plans[p] = NewSolver(pals[p], st, zp, stale).Solve(warm)
+		sv := NewSolver(pals[p], st, zp, stale)
+		sv.dynBG = (part == 16001)
+		plans[p] = sv.Solve(warm)
 		if log != nil {
 			pl := plans[p]
 			row := ""

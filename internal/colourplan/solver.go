@@ -73,6 +73,7 @@ type Solver struct {
 	used  []int
 	inUse [16]bool
 	D     [17][17]float64
+	dynBG bool
 }
 
 func (s *Solver) staleW(c int) float64 {
@@ -503,6 +504,37 @@ func (s *Solver) Solve(warm *Plan) *Plan {
 	g := s.greedy(black, warm)
 	c0, b0, idx, slot := s.climb(black, g.idx, g.slot)
 	cands := []cand{{c0, b0, idx, slot}}
+	// Try the top 4 most-present dark/mid colours as candidate $3F00 backdrops
+	// when enabled (intro Part 16001) and pure black isn't a major part of the
+	// scene. Gameplay parts (16002+) keep pure black $0F at $3F00 so black
+	// hazards/actors (leeches, beast, guards) and bright planets never darken.
+	blackPres := 0.0
+	for c := range s.zero {
+		if s.pres[c] > blackPres {
+			blackPres = s.pres[c]
+		}
+	}
+	bList := []int{}
+	if s.dynBG && blackPres < 0.15 {
+		for _, c := range s.used {
+			if c == black || s.zero[c] || len(bList) >= 4 {
+				continue
+			}
+			if s.pres[c] >= 0.30 && awbase.Lum(s.rgb[c]) < 140 {
+				bList = append(bList, c)
+			}
+		}
+	}
+	for _, bc := range bList {
+		savedZero := s.zero
+		s.zero = map[int]bool{}
+		gb := s.greedy(bc, nil)
+		cb, bb, ib, sb := s.climb(bc, gb.idx, gb.slot)
+		s.zero = savedZero
+		if cb < c0*0.82 {
+			cands = append(cands, cand{cb, bb, ib, sb})
+		}
+	}
 	if warm == nil && s.stale.Len() == 0 {
 		var act []int
 		for _, c := range s.used {
