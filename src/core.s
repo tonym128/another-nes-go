@@ -807,9 +807,14 @@ run_thread:
     inc code_cur
     jsr map_code_banks
 @ok:
-    jsr fetchb
+    ldy #0                  ; inline fetchb for opcode (hottest path in VM)
+    lda (ip),y
+    inc ip
+    bne @ok2
+    inc ip+1
+@ok2:
     sta opcode
-    tax                     ; flags from the opcode (fetchb leaves inc's)
+    tax                     ; flags from the opcode
     bmi @cine
     cmp #$40
     bcs @sprite
@@ -1288,6 +1293,7 @@ op_fillpage:
     lda #0                  ; whatever was waiting to be drawn there is gone
     sta pend_lo,x
     sta pend_hi,x
+    sta pscroll,x
     rts
 
 op_copypage:
@@ -1298,15 +1304,85 @@ op_copypage:
     sta tmp7                ; destination
     lda tmp6
     cmp #$FE
-    bcs @plain
+    bcc @chk_bit7
+    jmp @plain
+@chk_bit7:
     and #$BF
     sta tmp6
     and #$80
-    beq @plain
+    bne @is_scroll
+    jmp @plain
+@is_scroll:
     lda tmp6
     and #3
     sta tmp6
-    ; scrolled copy: done now, onto both pages as they stand
+    ; scrolled copy: check VAR_SCROLL_Y in -199..199 and scale to NES lines
+    lda var_lo+VAR_SCROLL_Y
+    sta tmp0
+    lda var_hi+VAR_SCROLL_Y
+    sta tmp1
+    bmi @sc_neg
+    bne @sc_rts             ; >= 256: out of range (no-op)
+    lda tmp0
+    cmp #200
+    bcs @sc_rts
+    bcc @sc_ok
+@sc_neg:
+    cmp #$FF
+    bne @sc_rts
+    lda tmp0
+    cmp #<(-199)
+    bcs @sc_ok
+@sc_rts:
+    rts
+@sc_ok:
+    jsr scale_y
+    lda tmp0
+    bne @sc_nz
+    lda tmp6
+    jmp @plain_res          ; dy == 0 NES lines: identical to a plain deferred copy!
+@sc_nz:
+    sta tmp5                ; signed NES-line dy (!= 0)
+    lda tmp7
+    beq @sc_eager           ; destination page 0: run eagerly
+    cmp tmp6
+    beq @sc_rts
+    ldx tmp6
+    beq @sc_from0           ; scrolling from page 0 -> defer as copy(0) + pscroll
+    lda pscroll,x
+    bne @sc_eager           ; source already has a deferred scroll: run eagerly
+    lda pkind,x
+    ora pend_lo,x
+    ora pend_hi,x
+    beq @sc_eager           ; source already materialized: run eagerly
+    lda pkind,x
+    cmp #2
+    bcc @sc_clone
+    lda pfa,x
+    cmp tmp7
+    beq @sc_eager           ; circular dependency: run eagerly
+@sc_clone:
+    jsr clone_deferred
+    ldx tmp7
+    lda tmp5
+    sta pscroll,x
+    rts
+@sc_from0:
+    jsr copy_sub
+    ldx tmp7
+    lda #2
+    sta pkind,x
+    lda #0
+    sta pfa,x
+    sta pend_lo,x
+    sta pend_hi,x
+    lda tmp5
+    sta pscroll,x
+    rts
+@sc_eager:
+    ; fallback: materialize both and run scrolled copy now (preserve scaled dy in tmp5)
+    lda tmp5
+    pha
     jsr save67
     lda tmp6
     jsr materialize
@@ -1319,29 +1395,42 @@ op_copypage:
     jsr load67
     pla
     pla
+    pla
+    sta tmp5
     jsr copy_sub
     jmp copy_page_scroll
 @plain:
     lda tmp6
     jsr resolve_page
     sta tmp6
+@plain_res:
     cmp tmp7
     beq @r
+    ldx tmp7
+    beq @pl_p0              ; dest is page 0
+    ldx tmp6
+    beq @pl_lazy            ; src is page 0 (never deferred)
+    lda pkind,x
+    ora pend_lo,x
+    ora pend_hi,x
+    ora pscroll,x
+    beq @pl_lazy            ; src already materialized: plain lazy copy
+    lda pkind,x
+    cmp #2
+    bcc @pl_clone
+    lda pfa,x
+    cmp tmp7
+    beq @pl_mat             ; circular: materialize src first
+@pl_clone:
+    jmp clone_deferred
+@pl_mat:
     jsr save67
     lda tmp6
     jsr materialize         ; the source as it stands now
     jsr load67
-    ldx tmp7
-    bne @lazy
-    jsr page0_write
-    jsr load67
     pla
     pla
-    jsr copy_sub
-    jmp copy_page
-@lazy:
-    pla
-    pla
+@pl_lazy:
     jsr copy_sub
     ldx tmp7
     lda #2
@@ -1351,7 +1440,80 @@ op_copypage:
     lda #0
     sta pend_lo,x
     sta pend_hi,x
+    sta pscroll,x
 @r:
+    rts
+@pl_p0:
+    jsr save67
+    lda tmp6
+    jsr materialize
+    jsr load67
+    jsr page0_write
+    jsr load67
+    pla
+    pla
+    jsr copy_sub
+    jmp copy_page
+
+; Clone deferred page tmp6 -> tmp7 (1..3, tmp6 != tmp7): copies pkind/pfa/pscroll/pend
+; and pending draw records at $7000..$7000+pend without materializing! Keeps tmp5/tmp6/tmp7.
+clone_deferred:
+    jsr copy_sub
+    ldx tmp6
+    ldy tmp7
+    lda pkind,x
+    sta pkind,y
+    lda pfa,x
+    sta pfa,y
+    lda pscroll,x
+    sta pscroll,y
+    lda pend_lo,x
+    sta pend_lo,y
+    sta tmp0
+    lda pend_hi,x
+    sta pend_hi,y
+    sta tmp1
+    ora tmp0
+    beq @cd_r
+    lda tmp6
+    sta sh6
+    sta MMC5_BANK6
+    lda tmp7
+    sta sh8
+    sta MMC5_BANK8
+    lda #0
+    sta ptr0
+    sta ptr1
+    lda #$70
+    sta ptr0+1
+    lda #$90
+    sta ptr1+1
+    ldx tmp1
+    beq @cd_tail
+    ldy #0
+@cd_pg:
+    lda (ptr0),y
+    sta (ptr1),y
+    iny
+    bne @cd_pg
+    inc ptr0+1
+    inc ptr1+1
+    dex
+    bne @cd_pg
+@cd_tail:
+    ldy tmp0
+    beq @cd_done
+    dey
+@cd_tl:
+    lda (ptr0),y
+    sta (ptr1),y
+    dey
+    cpy #$FF
+    bne @cd_tl
+@cd_done:
+    jsr map_code_banks
+    jmp map_work
+@cd_r:
     rts
 
 ; the subtitle of page tmp6 goes with its copy onto page tmp7
@@ -1469,9 +1631,12 @@ draw_shape_lazy:
 draw_lazy:
     ldx work_page
     beq @now
+    lda pscroll,x           ; pending post-draw scroll: flush before drawing on top
+    bne @flush
     lda pend_hi,x           ; records full: draw them first
     cmp #$0F
     bcc @add
+@flush:
     txa
     jsr materialize
     ldx work_page
@@ -1594,6 +1759,7 @@ materialize:
     lda pkind,x
     ora pend_lo,x
     ora pend_hi,x
+    ora pscroll,x
     bne @go
     rts
 @go:
@@ -1654,7 +1820,7 @@ materialize:
     bne @one
     lda mat_off+1
     cmp mat_end+1
-    beq @done
+    beq @post_scroll
 @one:
     lda mat_off
     sta ptr0
@@ -1677,6 +1843,18 @@ materialize:
 @x:
     jsr exec_xrec
     jmp @rec
+@post_scroll:
+    ldx mat_p
+    lda pscroll,x
+    beq @done
+    sta tmp5
+    lda #0
+    sta pscroll,x
+    lda #<util_scroll_inplace
+    sta vecjmp
+    lda #>util_scroll_inplace
+    sta vecjmp+1
+    jsr call_util
 @done:
     pla
     sta work_page
@@ -2060,9 +2238,26 @@ mulzoom:
     bne @mul
     lda zoom
     cmp #64
-    bne @mul
+    bne @mul8
     lda #0
     sta tmp1
+    rts
+@mul8:                      ; fast 8x8 MMC5 hardware multiply: (A * zoom) >> 6
+    sta $5206               ; zoom (0..255)
+    lda tmp0
+    sta $5205               ; byte (0..255)
+    lda $5205               ; lo
+    sta prod
+    lda $5206               ; hi
+    sta tmp0
+    lda #0
+    sta tmp1
+    asl prod
+    rol tmp0
+    rol tmp1
+    asl prod
+    rol tmp0
+    rol tmp1
     rts
 @mul:
     lda tmp0
@@ -3421,6 +3616,8 @@ span_nomark:
     jmp span_solid_fast
 @gen:
     ldx spy                 ; odd lines take the other half of a dithered colour
+    lda mode
+    bne @lr                 ; blend/copy never use c0/c1
     txa
     lsr a
     bcs @odd
@@ -4096,114 +4293,24 @@ invalidate:                 ; keeps A and Y
     bpl @l
     rts
 
-; copy page tmp6 -> tmp7 shifted down by VAR_SCROLL_Y lines
+; copy page tmp6 -> tmp7 shifted down by signed NES-line tmp5 (validated & scaled)
 copy_page_scroll:
     lda tmp6
     cmp tmp7
-    beq @x
-    lda var_lo+VAR_SCROLL_Y
-    sta tmp0
-    lda var_hi+VAR_SCROLL_Y
-    sta tmp1
-    ; -199..199 only
-    bmi @neg
-    bne @x
-    lda tmp0
-    cmp #200
-    bcs @x
-    jmp @ok
-@x:
-    rts
-@neg:
-    cmp #$FF
-    bne @x
-    lda tmp0
-    cmp #<(-199)
-    bcc @x
-@ok:
+    beq @r
+    lda tmp5
+    pha
+    jsr copy_page
+    pla
+    sta tmp5
     lda tmp7
-    jsr touch_all
-    jsr invalidate
-    ldx tmp7
-    lda #$FF
-    sta pdsrc,x
-    jsr scale_y
-    lda tmp0
-    sta tmp5                ; dy (signed byte)
-    lda tmp6
     sta sh6
     sta MMC5_BANK6
-    lda tmp7
-    sta sh8
-    sta MMC5_BANK8
-    ldx #0                  ; destination line
-@line:
-    txa
-    sec
-    sbc tmp5                ; source line = dest - dy
-    bmi @skip
-    cmp #SCR_H
-    bcs @skip
-    tay
-    lda row_lo,y
-    sta s0
-    lda row_hi,y
-    sta s0+1
-    lda row_lo,x
-    sta p0
-    lda row_hi,x
-    clc
-    adc #$20
-    sta p0+1
-    ldy #TILES_W*2-1
-@b:
-    lda (s0),y
-    sta (p0),y
-    dey
-    bpl @b
-@skip:
-    inx
-    cpx #SCR_H
-    bne @line
-    ; tile palette rows, moved by the nearest whole number of tile rows
-    lda tmp5
-    clc
-    adc #4
-    cmp #$80
-    ror a
-    cmp #$80
-    ror a
-    cmp #$80
-    ror a
-    sta tmp4                ; dr (signed)
-    ldx #0                  ; destination tile row
-@trow:
-    txa
-    sec
-    sbc tmp4
-    bmi @tskip
-    cmp #12
-    bcs @tskip
-    tay
-    lda tile_row20,y
-    sta s0
-    lda #>TILEPAL
-    sta s0+1
-    lda tile_row20,x
-    sta p0
-    lda #>(TILEPAL+$2000)
-    sta p0+1
-    ldy #TILES_W-1
-@tb:
-    lda (s0),y
-    sta (p0),y
-    dey
-    bpl @tb
-@tskip:
-    inx
-    cpx #12
-    bne @trow
-    jsr map_code_banks
+    lda #<util_scroll_inplace
+    sta vecjmp
+    lda #>util_scroll_inplace
+    sta vecjmp+1
+    jsr call_util
     jmp map_work
 @r:
     rts

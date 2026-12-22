@@ -3032,6 +3032,133 @@ util_mark_dirty:
 @none:
     rts
 
+; Scroll the page mapped at $6000 (sh6) vertically in-place by signed NES lines
+; tmp5 (non-zero, -95..95). Uses an 8x-unrolled 40-byte scanline copier.
+util_scroll_inplace:
+    lda sh6
+    jsr touch_all
+    jsr invalidate
+    ldx sh6
+    lda #$FF
+    sta pdsrc,x
+    lda tmp5
+    bmi @up
+    ldx #SCR_H-1
+@dn_l:
+    txa
+    sec
+    sbc tmp5
+    bcc @tpal
+    tay
+    jsr @copy_line
+    dex
+    bpl @dn_l
+    bmi @tpal
+@up:
+    ldx #0
+@up_l:
+    txa
+    sec
+    sbc tmp5
+    cmp #SCR_H
+    bcs @tpal
+    tay
+    jsr @copy_line
+    inx
+    cpx #SCR_H
+    bne @up_l
+@tpal:
+    lda tmp5
+    clc
+    adc #4
+    cmp #$80
+    ror a
+    cmp #$80
+    ror a
+    cmp #$80
+    ror a
+    beq @done               ; dr == 0: small shake (±1..±3 NES px) leaves TILEPAL unchanged
+    sta tmp4
+    bmi @tp_up
+    ldx #11
+@tp_dn:
+    txa
+    sec
+    sbc tmp4
+    bcc @done
+    tay
+    jsr @copy_trow
+    dex
+    bpl @tp_dn
+    rts
+@tp_up:
+    ldx #0
+@tp_ul:
+    txa
+    sec
+    sbc tmp4
+    cmp #12
+    bcs @done
+    tay
+    jsr @copy_trow
+    inx
+    cpx #12
+    bne @tp_ul
+@done:
+    rts
+@copy_line:
+    lda row_lo,y
+    sta s0
+    lda row_hi,y
+    sta s0+1
+    lda row_lo,x
+    sta p0
+    lda row_hi,x
+    sta p0+1
+    ldy #39
+@cl:
+    lda (s0),y
+    sta (p0),y
+    dey
+    lda (s0),y
+    sta (p0),y
+    dey
+    lda (s0),y
+    sta (p0),y
+    dey
+    lda (s0),y
+    sta (p0),y
+    dey
+    lda (s0),y
+    sta (p0),y
+    dey
+    lda (s0),y
+    sta (p0),y
+    dey
+    lda (s0),y
+    sta (p0),y
+    dey
+    lda (s0),y
+    sta (p0),y
+    dey
+    bpl @cl
+    rts
+@copy_trow:
+    lda tile_row20,y
+    sta s0
+    lda tile_row20,x
+    sta p0
+    lda #>TILEPAL
+    sta s0+1
+    sta p0+1
+    ldy #19
+@ctl:
+    lda (s0),y
+    sta (p0),y
+    dey
+    bpl @ctl
+    rts
+
 
 ; 3x4 glyphs for ASCII 32-95, top three bits of each row (original design)
 font:

@@ -247,6 +247,7 @@ hchg:      .res 12     ; 2 pattern-table halves x 6 packed bytes (2 rows/byte, 4
 up_chunks: .res 6      ; packed chunks still to send for this frame (IRQ)
 irq_nib:   .res 1      ; IRQ-only: active row's remaining 4-bit chunk mask
 irq_ch:    .res 1      ; IRQ-only: active chunk index (0..3)
+pscroll:   .res 4      ; deferred vertical scroll (signed NES lines) per page (0 = none)
 
 ; ---------------------------------------------------------------- RAM
 .segment "BSS"
