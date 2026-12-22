@@ -2980,13 +2980,17 @@ util_draw_string:
 util_mark_dirty:
     lda dmax
     cmp dmin
-    bcc @none
+    bcs @mdo                ; dmax >= dmin: something is dirty
+    rts                     ; nothing dirty (kept short: @none is far away)
+@mdo:
     lsr a
     lsr a
     lsr a
     sta tmp3                ; rmax (0..11)
     lda sh6
-    jsr invalidate
+    beq @mp0                ; page 0: don't invalidate (see the row loop below)
+    jsr invalidate          ; pages copied from sh6 go stale ($FF)
+@mp0:
     ldx sh6
     lda page_off6,x
     sta tmp2                ; pdirty base for this page
@@ -3032,6 +3036,39 @@ util_mark_dirty:
     lda pdirty,x
     ora tmp5
     sta pdirty,x
+    ; Drawing onto page 0: mark these chunks in pdirty[q] of every page q (1..3)
+    ; that is still a copy of page 0 (pdsrc[q]==0) so their next copy from page
+    ; 0 stays incremental (only these chunks) instead of a full 48-chunk copy.
+    ; Kept as a tight inline loop (tmp0/tmp1 are dead throughout this function):
+    ; an out-of-line helper would have to live in the FIXED bank, which is full.
+    lda sh6
+    bne @mnoq
+    txa                     ; X = row byte offset (tmp2==0 since sh6==0)
+    clc
+    adc #6
+    sta tmp0                ; tmp0 = pdirty index for q=1
+    lda #1
+    sta tmp1                ; tmp1 = q
+@mcq:
+    lda tmp1
+    tax
+    lda pdsrc,x             ; pdsrc[q]
+    bne @mcn
+    lda tmp0
+    tax
+    lda pdirty,x
+    ora tmp5
+    sta pdirty,x
+@mcn:
+    inc tmp1
+    lda tmp0
+    clc
+    adc #6
+    sta tmp0
+    lda tmp1
+    cmp #4
+    bcc @mcq
+@mnoq:
     tya
     lsr a
     tax
