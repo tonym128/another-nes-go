@@ -59,7 +59,8 @@
         <a href="#focus">6. Areas We Focused On</a>
         <a href="#feature-hunt">7. Feature Hunt: DPCM, Fast Raster &amp; Walkers</a>
         <a href="#pacing-shadow">8. Pacing, Shadow Diffing &amp; Bank Fitting</a>
-        <a href="#improvements">9. Where We Can Still Improve</a>
+        <a href="#dynamic-backdrop">9. Dynamic $3F00 Backdrops &amp; Lessons Learned</a>
+        <a href="#improvements">10. Where We Can Still Improve</a>
       </aside>
 
       <!-- Main Blog Content -->
@@ -706,9 +707,75 @@
           </figure>
         </section>
 
-        <!-- 9. WHAT WE CAN STILL IMPROVE -->
+        <!-- 9. DYNAMIC $3F00 BACKDROPS & LESSONS LEARNED -->
+        <section id="dynamic-backdrop">
+          <h2>9. Dynamic <code>$3F00</code> Backdrops, the <code>$3F10</code> Mirror Bug &amp; Lessons Learned</h2>
+          <p>
+            Even with Oklab per-scene colour plans, dark intro shots in <code>Part 16001</code> still suffered from
+            16&times;16 attribute-cell clashing: the NES reserves <code>$3F00</code> as a universal backdrop shared by
+            all four background sub-palettes, and we had hardcoded it to pure black (<code>$0F</code>). In shots where
+            the dominant wall or atmosphere is dark teal rather than black, every cell covering a foreground silhouette
+            burned one of its three usable colour slots just to paint the wall.
+          </p>
+
+          <h3>9.1 Dynamic <code>$3F00</code> &amp; the NES 2C02 <code>$3F10</code> Mirror Clobber</h3>
+          <p>
+            Unlocking <code>$3F00</code> in <code>src/core.s</code> (<code>1ba1b1d</code>) freed that extra colour slot
+            per cell and let us remove the temporary manual <code>PAL 14</code>/<code>15</code> overrides from
+            <code>internal/nesconvert/block.go</code>. Two subtleties showed up immediately:
+          </p>
+          <ul>
+            <li><strong>The <code>$3F10</code> hardware mirror bug:</strong> On the NES 2C02 PPU, sprite palette
+              address <code>$3F10</code> physically aliases background universal backdrop <code>$3F00</code>. Our NMI
+              routine had been writing <code>lda #$0F</code> to <code>$3F10</code> for subtitle shadows, silently
+              erasing the dynamic backdrop back to black every frame. Replacing the hardcoded writes with
+              <code>ldx #0</code> for <code>$3F00</code> and <code>lda pal_cur</code> for <code>$3F10</code> fixed
+              the mirror clobber and <strong>saved 4 bytes in <code>FIXED</code></strong>.</li>
+            <li><strong>Scoping to <code>Part 16001</code> (<code>57cb218</code>):</strong> In
+              <code>internal/colourplan/solver.go</code>, the solver tries the top 4 most-present dark/mid colours
+              (<code>pres &ge; 0.30</code>, <code>Lum &lt; 140</code>) when <code>blackPres &lt; 0.15</code> and accepts
+              a non-black backdrop only when its cost beats <code>0.82 &times;</code> the black baseline. Leaving that
+              enabled during gameplay (<code>Part 16002+</code>) caused the leeches and beast to lose their crisp black
+              silhouettes and darkened the orange planet backdrop. Setting <code>sv.dynBG = (part == 16001)</code> in
+              <code>internal/colourplan/pick.go</code> keeps the dramatic intro improvements while preserving pure
+              black <code>$0F</code> silhouettes throughout gameplay.</li>
+          </ul>
+
+          <figure class="explainer-fig">
+            <a href="media/explainer-dynamic-backdrop.png" target="_blank" rel="noopener">
+              <img src="media/explainer-dynamic-backdrop.png" alt="Before and after comparison of Part 16001 intro frames with fixed black $3F00 versus dynamic $3F00 backdrop, plus the $3F10 mirror fix and Part 16001 scoping note" loading="lazy">
+            </a>
+            <figcaption>
+              <strong>Explainer 6 &mdash; Dynamic <code>$3F00</code> Backdrops &amp; <code>$3F10</code> Mirror Fix:</strong>
+              Unlocking <code>$3F00</code> restores the glowing cyan headlight beam at <code>0:03</code>, deblocks the
+              hand and keypad at <code>0:49</code>, and smooths Lester&rsquo;s shirt and shoulders at <code>0:51</code>
+              while preserving his auburn hair &mdash; all scoped to <code>Part 16001</code> so gameplay hazards stay
+              pure black.
+            </figcaption>
+          </figure>
+
+          <h3>9.2 What We Tried &amp; Reverted</h3>
+          <p>
+            Not every visual experiment earned its place on <code>main</code>. Two worth documenting honestly:
+          </p>
+          <ul>
+            <li><strong>Global <code>solver.go</code> weight tuning (reverted):</strong> Adjusting global
+              orphan/luminance weights cleaned up chasm bushes and planet edges in isolated frames, but caused
+              regressions elsewhere &mdash; dropping sunbeams, inverting the cave sky, and tinting close-up Lester
+              magenta or peach/brown. Reverted cleanly so per-scene plans stay balanced across the whole game.</li>
+            <li><strong>Parked <code>feat/lester-sprites</code> OAM prototype (<code>affc45f</code>):</strong> We
+              built a working branch that pre-baked 105 <code>Part 16002</code> Lester poses into bank 101 using sprite
+              palette 3 and tiles <code>248..255</code>, fixing several real 6502/MMC5 bugs along the way (including
+              <code>MMC5_BANK6</code> <code>$5116 &rarr; $5113</code>, adding <code>ora lest_pend</code> to
+              <code>util_display_prep</code>, and polygon safety guards <code>steps &le; 256, n &le; 64</code>).
+              In live play, however, the sprite overlay hurt visual cohesion and introduced distracting 1-frame tears,
+              so we left it parked locally on its branch rather than merging it.</li>
+          </ul>
+        </section>
+
+        <!-- 10. WHAT WE CAN STILL IMPROVE -->
         <section id="improvements">
-          <h2>9. Areas We Could Still Improve</h2>
+          <h2>10. Areas We Could Still Improve</h2>
           <p>
             With 2A03 DPCM hero SFX, 5-tile dirty-chunk fast rasterisation, and deep late-game Oklab colour profiling
             now shipped, three ambitious frontiers remain open:
