@@ -3132,9 +3132,7 @@ util_mark_dirty:
     sta tmp5                ; 4-bit chunk mask (1..15)
     lda #0
     sta rchunk,y
-    lda sh6                 ; tile columns drawn on, for the next copy onto it
-    beq @mex
-    lda draw_tl
+    lda draw_tl             ; tile columns drawn on, for the next copy onto it
     cmp ROW_MIN,y
     bcs @mmx
     sta ROW_MIN,y

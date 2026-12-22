@@ -343,6 +343,6 @@ ROW_MAX    = $7F1C     ; 12 bytes, 0 none
 ; the draw at hand: its first and last tile column (xrec is free once read)
 draw_tl    = xrec+1
 draw_tr    = xrec+2
-UP_NOCMP   = 8         ; chunks to send that are not worth comparing first
+UP_NOCMP   = 0         ; so few chunks to send are not worth comparing (0: always compare)
 CULL_W = 0   ; perf experiment: drop polygons with bbw+bbh <= N (320x200 units); 0 = off
 PACE_WAIT   = 1        ; NMIs to wait for an in-flight upload before dropping
