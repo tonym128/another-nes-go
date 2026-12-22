@@ -2696,20 +2696,20 @@ util_build_sub:
     lda tmp6                ; OAM byte 0: Y
     sta (ptr0),y
     iny
-    txa                     ; OAM byte 1: X = first X + sprite * 8
-    asl a
-    asl a
-    asl a
+    txa                     ; OAM byte 1: tile
     clc
-    adc tmp7
+    adc #SUB_TILE
     sta (ptr0),y
     iny
     lda #0                  ; OAM byte 2: attributes
     sta (ptr0),y
     iny
-    txa                     ; OAM byte 3: tile
+    txa                     ; OAM byte 3: X = first X + sprite * 8
+    asl a
+    asl a
+    asl a
     clc
-    adc #SUB_TILE
+    adc tmp7
     sta (ptr0),y
     iny
     jmp @on
@@ -2856,6 +2856,7 @@ util_draw_string:
     sta txt_x0
     sta txt_x
 @ch:
+    jsr map_dir             ; string lives in DIR_BANK at $A000-$BFFF
     ldy #0
     lda (ptr1),y
     bne @c1
@@ -2899,6 +2900,9 @@ util_draw_string:
     jsr scale_y
     lda tmp0
     sta tmp6                ; screen line
+    lda #ROM|UTIL_BANK      ; span's tables & util_span_tpal at $A000
+    sta shA
+    sta MMC5_BANKA
     ldx #0
 @grow:
     stx tmp7

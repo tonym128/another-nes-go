@@ -298,7 +298,7 @@ nmi:
 @dig:
     lda #0
     sta MMC5_BANK6
-    stx SKIP_OAM*256+SKIP_DSPR*4+3     ; the digit's tile (OAM byte 3)
+    stx SKIP_OAM*256+SKIP_DSPR*4+1     ; the digit's tile (OAM byte 1)
     lda sh6
     sta MMC5_BANK6
     lda #1

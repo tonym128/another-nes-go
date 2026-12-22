@@ -469,7 +469,7 @@ func genSkip(gen string, winRow int) error {
 	b.WriteString("skip_oam:\n")
 	for _, s := range spr {
 		parts := make([]string, 0, 4)
-		for _, v := range [4]int{s.y, s.x, s.pal, s.tile} { // OAM order: Y, X, attr, tile
+		for _, v := range [4]int{s.y, s.tile, s.pal, s.x} { // NES PPU OAM order: Y, tile, attr, X
 			parts = append(parts, fmt.Sprintf("$%02X", v))
 		}
 		b.WriteString("    .byte " + strings.Join(parts, ", ") + "\n")

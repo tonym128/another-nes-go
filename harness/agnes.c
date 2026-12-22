@@ -95,9 +95,9 @@ typedef struct cpu {
 
 typedef struct {
     uint8_t y_pos;
-    uint8_t x_pos;
-    uint8_t attrs;
     uint8_t tile_num;
+    uint8_t attrs;
+    uint8_t x_pos;
 } sprite_t;
 
 typedef struct ppu {
