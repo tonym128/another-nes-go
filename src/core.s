@@ -143,16 +143,14 @@ nmi:
     sta PPUADDR
     lda #$00
     sta PPUADDR
-    lda #$0F
-    sta PPUDATA
-    ldx #1
+    ldx #0                  ; $3F00 universal backdrop = pal_cur[0]
 @wp:
     lda pal_cur,x
     sta PPUDATA
     inx
     cpx #16
     bne @wp
-    lda #$0F                ; sprite palette 0: subtitle text, black shadow
+    lda pal_cur             ; $3F10 mirrors $3F00: preserve dynamic backdrop
     sta PPUDATA
     lda sub_col
     sta PPUDATA

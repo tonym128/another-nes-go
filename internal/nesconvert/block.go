@@ -56,28 +56,6 @@ func ColourBlock(pid int, pals [32][16]awbase.RGB, lut, lut2 [16]int, nes [32][1
 			}
 		}
 		plans = colourplan.PlanPart(pid, pals, prof, zero, nil, used)
-		// Part 16001 (intro) plan-level fixes (must run BEFORE packing 48-byte plans):
-		// - Pal 14 (Lester's back & hair): route orphaned hair colours c=C (ginger)
-		//   and c=E (dark auburn) into sub-palette 1 (dark brown $07 / auburn $17),
-		//   while giving skin c=B light peach $36.
-		// - Pal 15 (hand & keypad): route orphaned bright key c=F (221,221,153) to
-		//   sub-palette 0 ($37 cream) instead of black.
-		if pid == 16001 {
-			if pl, ok := plans[14]; ok {
-				pl.Home[0xC], pl.Idx[0xC] = 1, 1
-				pl.Home[0xE], pl.Idx[0xE] = 1, 1
-				for k := 0; k < 4; k++ {
-					pl.Nxt[k][0xC] = 1
-					pl.Nxt[k][0xE] = 1
-				}
-			}
-			if pl, ok := plans[15]; ok {
-				pl.Home[0xF], pl.Idx[0xF] = 0, 2
-				for k := 0; k < 4; k++ {
-					pl.Nxt[k][0xF] = 0
-				}
-			}
-		}
 		pids := make([]int, 0, len(plans))
 		for p := range plans {
 			pids = append(pids, p)
@@ -98,18 +76,6 @@ func ColourBlock(pid int, pals [32][16]awbase.RGB, lut, lut2 [16]int, nes [32][1
 			}
 			planOf[p] = index[key]
 			nesOut[p] = colourplan.NesColours(pl, pals[p])
-		}
-		if pid == 16001 {
-			if _, ok := plans[14]; ok {
-				nesOut[14][5] = 0x07  // sub1 idx1 (c=6,C,E): dark brown hair
-				nesOut[14][7] = 0x17  // sub1 idx3 (c=D): auburn hair midtone
-				nesOut[14][15] = 0x36 // sub3 idx3 (c=B): natural light peach skin
-			}
-			if _, ok := plans[15]; ok {
-				nesOut[15][6] = 0x35  // sub1 idx2 (c=8): dusty mauve (matches Amiga 170,119,153)
-				nesOut[15][14] = 0x35 // sub3 idx2 (c=8): dusty mauve shaded palm/bezel
-				nesOut[15][15] = 0x36 // sub3 idx3 (c=B): light peach fingers
-			}
 		}
 		if log != nil {
 			log("    colour plans: %d palettes seen, %d plans", len(plans), len(planBytes)-1)

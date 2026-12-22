@@ -503,6 +503,37 @@ func (s *Solver) Solve(warm *Plan) *Plan {
 	g := s.greedy(black, warm)
 	c0, b0, idx, slot := s.climb(black, g.idx, g.slot)
 	cands := []cand{{c0, b0, idx, slot}}
+	// Also try the top 4 most-present dark/mid colours as the shared $3F00
+	// backdrop when pure black isn't a major part of the scene — this lets
+	// walls/skies/water sit in idx=0 and completely deblocks foreground edges,
+	// without turning large black silhouettes (e.g. Ferrari, guards) into colour.
+	blackPres := 0.0
+	for c := range s.zero {
+		if s.pres[c] > blackPres {
+			blackPres = s.pres[c]
+		}
+	}
+	bList := []int{}
+	if blackPres < 0.15 {
+		for _, c := range s.used {
+			if c == black || s.zero[c] || len(bList) >= 4 {
+				continue
+			}
+			if s.pres[c] >= 0.30 && awbase.Lum(s.rgb[c]) < 140 {
+				bList = append(bList, c)
+			}
+		}
+	}
+	for _, bc := range bList {
+		savedZero := s.zero
+		s.zero = map[int]bool{}
+		gb := s.greedy(bc, nil)
+		cb, bb, ib, sb := s.climb(bc, gb.idx, gb.slot)
+		s.zero = savedZero
+		if cb < c0*0.82 {
+			cands = append(cands, cand{cb, bb, ib, sb})
+		}
+	}
 	if warm == nil && s.stale.Len() == 0 {
 		var act []int
 		for _, c := range s.used {
