@@ -367,6 +367,10 @@ func Link(parts []*Part, o Options) (*Result, error) {
 		}
 	}
 	res := &Result{}
+	drawn := map[*Segment]int{}
+	for _, s := range order {
+		drawn[s.seg] += s.seg.Draws[s.off] + len(s.ops)
+	}
 	keep := order[:0:0]
 	for _, s := range order {
 		ok, seen, work := true, map[string]bool{}, 0
@@ -388,9 +392,10 @@ func Link(parts []*Part, o Options) (*Result, error) {
 		for _, l := range ls {
 			work += 2000 + 350*len(l.spans) // decoding cycles saved, about
 		}
-		// Shapes the trial runs drew come first; how many ops draw a shape
-		// stands in for the rest.
-		times := float64(s.seg.Draws[s.off]) + 0.05*float64(len(s.ops))
+		// How often it was drawn in the trial runs, as a share of its
+		// segment's draws: a part they hardly played counts like the others.
+		// Every op counts as one more draw, for shapes they never came to.
+		times := float64(s.seg.Draws[s.off]+len(s.ops)) / float64(drawn[s.seg])
 		s.value = float64(work) * times / float64(s.bytes+linkSize)
 		keep = append(keep, s)
 	}
