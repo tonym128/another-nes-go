@@ -2086,14 +2086,17 @@ util_display_pace:
     bne @shownow
     lda drops
     cmp #MAX_DROPS
-    bcs @shownow
+    bcs @show_resync        ; MAX_DROPS safety valve: show anyway, resync
     lda up_state
     ora flip_pend
-    bne @drop
+    bne @drop               ; upload busy / flip pending: drop
     lda deadline
-    cmp nmi_count
-    bne @drop
-    beq @shownow
+    sec
+    sbc nmi_count           ; A = deadline - nmi_count (0 = on time)
+    beq @shownow            ; on time: show
+    cmp #$FE                ; $FE/$FF = 1-2 NTSC frames behind
+    bcs @show_resync        ; tolerate slight lateness: show, resync
+    ; 3+ frames behind: drop (falls through to @drop)
 @drop:
     inc drops
     ; the front page keeps the dead frame's pending state; discard it so
@@ -2125,6 +2128,10 @@ util_display_pace:
 @keep:
     clc
     rts
+@show_resync:
+    lda nmi_count           ; show anyway, then resync: without this the
+    sta deadline            ; deadline stays behind and the next frames'
+    jmp @shownow            ; deadlines are late too -> burst of drops
 @shownow:
     lda #0
     sta drops
