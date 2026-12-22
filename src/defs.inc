@@ -121,7 +121,7 @@ cur_part:  .res 1
 req_part:  .res 1      ; $FF none
 thread:    .res 1
 csp:       .res 1      ; call stack depth
-brk_flag:  .res 1      ; 1 yield, 2 kill
+           .res 1
 opcode:    .res 1
 work_page: .res 1      ; page drawn into (0-3)
 front:     .res 1      ; page on screen

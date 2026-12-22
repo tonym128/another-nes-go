@@ -76,12 +76,16 @@ func edgeStep(dx, h int) int {
 // walker flattens a shape tree at one position.
 type walker struct {
 	seg    []byte
+	zoom   int // 64: 1:1
 	scale  func(int) int
 	clip   bool // keep only what is on screen (fixed-position shapes)
 	layers []layer
 	bad    bool
 	touch  func(from, to int) // every byte range read
 }
+
+// mz scales a polygon data byte (the runtime's mulzoom).
+func (w *walker) mz(v byte) int { return int(v) * w.zoom >> 6 }
 
 func (w *walker) read(p, n int) bool {
 	if p+n > len(w.seg) {
@@ -117,8 +121,8 @@ func (w *walker) shape(off, x, y, color, depth int) {
 	if !w.read(p, 3) {
 		return
 	}
-	x -= int(w.seg[p])
-	y -= int(w.seg[p+1])
+	x -= w.mz(w.seg[p])
+	y -= w.mz(w.seg[p+1])
 	n := int(w.seg[p+2])
 	p += 3
 	for i := 0; i <= n; i++ {
@@ -126,7 +130,7 @@ func (w *walker) shape(off, x, y, color, depth int) {
 			return
 		}
 		o := int(w.seg[p])<<8 | int(w.seg[p+1])
-		cx, cy := x+int(w.seg[p+2]), y+int(w.seg[p+3])
+		cx, cy := x+w.mz(w.seg[p+2]), y+w.mz(w.seg[p+3])
 		p += 4
 		col := -1
 		if o&0x8000 != 0 {
@@ -144,7 +148,7 @@ func (w *walker) polygon(p, x, y, color int) {
 	if !w.read(p, 3) {
 		return
 	}
-	bw, bh, n := int(w.seg[p]), int(w.seg[p+1]), int(w.seg[p+2])
+	bw, bh, n := w.mz(w.seg[p]), w.mz(w.seg[p+1]), int(w.seg[p+2])
 	p += 3
 	x1, y1 := x-bw>>1, y-bh>>1
 	if n&1 != 0 {
@@ -183,8 +187,8 @@ func (w *walker) polygon(p, x, y, color int) {
 	} else if n >= 4 {
 		vx, vy := make([]int, n), make([]int, n)
 		for i := range n {
-			vx[i] = (x1 + int(w.seg[p+2*i])) >> 1
-			vy[i] = w.scale(y1 + int(w.seg[p+2*i+1]))
+			vx[i] = (x1 + w.mz(w.seg[p+2*i])) >> 1
+			vy[i] = w.scale(y1 + w.mz(w.seg[p+2*i+1]))
 		}
 		yy := min(vy[0], vy[n-1])
 		for i, j := 0, n-1; i < n/2-1; i, j = i+1, j-1 {

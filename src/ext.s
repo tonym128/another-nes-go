@@ -4,7 +4,8 @@
 ;
 ; While this runs: page being drawn at $6000, this bank at $8000, baked data
 ; at $A000 (its bank in pbank). FIXED reaches it through a 4-byte link the
-; converter leaves in the polygon data: $01, bank | $80, address lo, hi.
+; converter leaves in the polygon data: $01 (or $03, see bk_draw),
+; bank | $80, address lo, hi.
 ;
 ; Baked shape:  +0/+1 left edge (signed, NES pixels from ptx >> 1)
 ;               +2 top line (signed, from scale_y(pty)), +3 width-1, +4 lines-1
@@ -13,7 +14,31 @@
 ;   $FF ends the shape.
 .segment "EXTCODE"
 
+; X = the link's first byte: 1 always drawn baked, 3 only at zoom 1 (else the
+; polygons, whose offset follows the address), anything else draws nothing.
 bk_draw:
+    dex
+    beq @baked
+    dex
+    dex
+    bne @none
+    lda zoom+1
+    bne @poly
+    lda zoom
+    cmp #64
+    beq @baked
+@poly:
+    ldy #3
+    lda (pp),y
+    sta tmp0
+    iny
+    lda (pp),y
+    sta tmp1
+    jsr seek_poly
+    jmp draw_shape
+@none:
+    rts
+@baked:
     ldy #2
     lda (pp),y              ; the link: pp is just past its $01
     pha
@@ -789,5 +814,13 @@ bk_planes:
 @diff:
     stx cnx_same
     rts
+
+; ---------------------------------------------------------------- pages
+; ---------------------------------------------------------------- fill
+util_fill_fast:
+    .include "gen/fillfast.inc"
+
+; the front page's tile palette map gets the 4 KB CHR bank the upload writes
+; to (the hidden pattern table), so chunk 4 can copy it to ExRAM as it is
 
 .include "gen/xtables.inc"

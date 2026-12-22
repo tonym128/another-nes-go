@@ -10,7 +10,8 @@ import (
 // Part is one game part's bytecode with the polygon segments it draws from.
 // Several parts may share a segment. Code and segment data are changed in
 // place: a baked draw's offset leads to a 4-byte link ($01, bank | $80,
-// address) put where polygon data nothing decodes any more used to be.
+// address; $03 and the polygons' offset too for a zoom known only at run
+// time) put where polygon data nothing decodes any more used to be.
 type Part struct {
 	PID         int
 	Code        []byte
@@ -37,12 +38,14 @@ type Result struct {
 }
 
 type op struct {
-	part        *Part
-	pc, n       int
-	seg         *Segment
-	off         int
-	x, y        int
-	fixed, zoom bool // position known / drawn at a zoom other than 1
+	part    *Part
+	pc, n   int
+	seg     *Segment
+	off     int
+	x, y    int
+	fixed   bool // position known
+	zoom    int  // 64: 1:1
+	varZoom bool // zoom from a variable: baked for 1:1, polygons otherwise
 }
 
 type root struct {
@@ -105,7 +108,7 @@ func scan(p *Part) ([]op, map[int]bool) {
 func decode(p *Part, pc, n int) op {
 	b := p.Code[pc : pc+n]
 	c := b[0]
-	o := op{part: p, pc: pc, n: n, seg: p.Poly, fixed: true}
+	o := op{part: p, pc: pc, n: n, seg: p.Poly, fixed: true, zoom: 64}
 	if c&0x80 != 0 {
 		o.off = (int(c)<<8 | int(b[1])) << 1 & 0xFFFF
 		o.x, o.y = int(b[2]), int(b[3])
@@ -134,14 +137,19 @@ func decode(p *Part, pc, n int) op {
 	switch c & 0x0C {
 	case 0x00:
 		o.y = awbase.S16(awbase.Be16(b[i : i+2]))
+		i += 2
 	case 0x04:
 		o.fixed = false
+		i++
 	default:
 		o.y = int(b[i])
+		i++
 	}
 	switch c & 3 {
-	case 1, 2:
-		o.zoom = true
+	case 1:
+		o.varZoom = true
+	case 2:
+		o.zoom = int(b[i])
 	case 3:
 		o.seg = p.Poly2
 	}
@@ -149,8 +157,8 @@ func decode(p *Part, pc, n int) op {
 }
 
 // flatten bakes a shape: at (x, y) for a fixed draw, else for any position.
-func flatten(r root, fixed bool, x, y int) ([]layer, bool) {
-	w := &walker{seg: r.seg.Data, scale: hiMul}
+func flatten(r root, zoom int, fixed bool, x, y int) ([]layer, bool) {
+	w := &walker{seg: r.seg.Data, zoom: zoom, scale: hiMul}
 	if fixed {
 		w.scale, w.clip = scaleY, true
 	} else {
@@ -175,7 +183,7 @@ func moved(ls []layer, dx, dy int) []layer {
 
 // bakeOp is the baked bytes for one draw.
 func bakeOp(o op) ([]byte, bool) {
-	ls, ok := flatten(root{o.seg, o.off}, o.fixed, o.x, o.y)
+	ls, ok := flatten(root{o.seg, o.off}, o.zoom, o.fixed, o.x, o.y)
 	if !ok {
 		return nil, false
 	}
@@ -194,7 +202,7 @@ type run struct {
 	data []byte
 }
 
-// runs finds the draws to merge: consecutive, fixed, zoom 1, from baked
+// runs finds the draws to merge: consecutive, fixed, at a known zoom, from baked
 // shapes, with no jump into them after the first.
 func runs(ops []op, targets map[int]bool, baked func(op) bool) []run {
 	var out []run
@@ -206,7 +214,7 @@ func runs(ops []op, targets map[int]bool, baked func(op) bool) []run {
 			for ; n > 1; n-- {
 				var ls []layer
 				for _, o := range cur[:n] {
-					l, _ := flatten(root{o.seg, o.off}, true, o.x, o.y)
+					l, _ := flatten(root{o.seg, o.off}, o.zoom, true, o.x, o.y)
 					ls = append(ls, l...)
 				}
 				if b, ok := encode(cull(ls)); ok && len(b) <= bankSize {
@@ -224,7 +232,7 @@ func runs(ops []op, targets map[int]bool, baked func(op) bool) []run {
 		cur = nil
 	}
 	for _, o := range ops {
-		ok := o.fixed && !o.zoom && baked(o)
+		ok := o.fixed && !o.varZoom && baked(o)
 		if len(cur) > 0 {
 			last := cur[len(cur)-1]
 			if !ok || targets[o.pc] || last.pc+last.n != o.pc {
@@ -288,9 +296,8 @@ func Link(parts []*Part, o Options) (*Result, error) {
 				continue // drawn from a segment the part has not got
 			}
 			r := root{q.seg, q.off}
-			if q.zoom {
+			if q.varZoom {
 				zoomed = append(zoomed, r)
-				continue
 			}
 			s := byRoot[r]
 			if s == nil {
@@ -319,7 +326,7 @@ func Link(parts []*Part, o Options) (*Result, error) {
 		if !ok {
 			continue
 		}
-		ls, _ := flatten(s.root, false, 0, 0)
+		ls, _ := flatten(s.root, 64, false, 0, 0)
 		for _, l := range ls {
 			work += 2000 + 350*len(l.spans) // decoding cycles saved, about
 		}
@@ -344,7 +351,7 @@ func Link(parts []*Part, o Options) (*Result, error) {
 		used := map[*Segment][]bool{}
 		mark := func(r root) {
 			u := used[r.seg]
-			w := &walker{seg: r.seg.Data, scale: hiMul,
+			w := &walker{seg: r.seg.Data, zoom: 64, scale: hiMul,
 				touch: func(a, b int) {
 					for ; a < b; a++ {
 						u[a] = true
@@ -372,30 +379,38 @@ func Link(parts []*Part, o Options) (*Result, error) {
 		type linkKey struct {
 			seg *Segment
 			to  [2]int
+			raw int // polygons to use at other zooms, -1: always baked
 		}
 		links, next, full := map[linkKey]int{}, map[*Segment]int{}, false
-		link := func(s *Segment, data []byte) int {
+		link := func(s *Segment, data []byte, raw int) int {
 			to, ok := pk.put(data)
 			if !ok {
 				full = true
 				return 0
 			}
-			k := linkKey{s, to}
+			k := linkKey{s, to, raw}
+			size := linkSize
+			if raw >= 0 {
+				size += 2
+			}
 			if at, ok := links[k]; ok {
 				return at
 			}
 			u := used[s]
 		find:
-			for a := next[s]; a+linkSize <= len(u); a += 2 {
-				if a/bankSize != (a+linkSize-1)/bankSize {
+			for a := next[s]; a+size <= len(u); a += 2 {
+				if a/bankSize != (a+size-1)/bankSize {
 					continue
 				}
-				for i := range linkSize {
+				for i := range size {
 					if u[a+i] {
 						continue find
 					}
 				}
-				next[s] = a + linkSize
+				next[s] = a // (a longer link may have skipped a gap)
+				for i := range size {
+					u[a+i] = true
+				}
 				links[k] = a
 				return a
 			}
@@ -413,7 +428,7 @@ func Link(parts []*Part, o Options) (*Result, error) {
 			merged := map[int]bool{}
 			if o.Merge {
 				for _, r := range runs(partOps[i], partTargets[i], baked) {
-					at := link(p.Poly, r.data) >> 1
+					at := link(p.Poly, r.data, -1) >> 1
 					first, last := r.ops[0], r.ops[len(r.ops)-1]
 					end := last.pc + last.n
 					patches = append(patches, patch{p, first.pc, []byte{
@@ -426,11 +441,15 @@ func Link(parts []*Part, o Options) (*Result, error) {
 				}
 			}
 			for _, q := range partOps[i] {
-				if q.zoom || merged[q.pc] || !baked(q) {
+				if merged[q.pc] || !baked(q) {
 					continue
 				}
 				data, _ := bakeOp(q)
-				at := link(q.seg, data) >> 1
+				raw := -1
+				if q.varZoom {
+					raw = q.off
+				}
+				at := link(q.seg, data, raw) >> 1
 				if p.Code[q.pc]&0x80 != 0 {
 					patches = append(patches, patch{p, q.pc, []byte{0x80 | byte(at>>8), byte(at)}})
 				} else {
@@ -446,7 +465,12 @@ func Link(parts []*Part, o Options) (*Result, error) {
 			copy(x.part.Code[x.pc:], x.b)
 		}
 		for k, at := range links {
-			copy(k.seg.Data[at:], []byte{0x01, 0x80 | byte(k.to[0]), byte(k.to[1]), byte(k.to[1] >> 8)})
+			b := []byte{0x01, 0x80 | byte(k.to[0]), byte(k.to[1]), byte(k.to[1] >> 8)}
+			if k.raw >= 0 {
+				b[0] = 0x03
+				b = append(b, byte(k.raw), byte(k.raw>>8))
+			}
+			copy(k.seg.Data[at:], b)
 		}
 		for _, b := range pk.banks {
 			for len(b) < bankSize {

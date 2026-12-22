@@ -1956,12 +1956,6 @@ util_sfx_frame:
 @done:
     rts
 
-; ---------------------------------------------------------------- fill
-util_fill_fast:
-    .include "gen/fillfast.inc"
-
-; the front page's tile palette map gets the 4 KB CHR bank the upload writes
-; to (the hidden pattern table), so chunk 4 can copy it to ExRAM as it is
 util_set_tile_banks:
     lda front
     sta sh6
@@ -3154,6 +3148,206 @@ util_mark_dirty:
     sta dmax
 @none:
     rts
+
+; ---- edge maths of the polygon rasteriser: position-independent, core.s calls
+; it at UTIL_A ($A000)
+; Return C=1 if slice stays in [0, SCR_W-1] with xl <= xr for all rcnt rows.
+check_onscr:
+    lda xl+2
+    ora xr+2
+    bne @no
+    lda xl+1
+    cmp #SCR_W
+    bcs @no
+    lda xr+1
+    cmp #SCR_W
+    bcs @no
+    lda xr
+    cmp xl
+    lda xr+1
+    sbc xl+1
+    bcc @no
+    ldx rcnt
+    dex
+    stx m2
+    ldx #0                  ; xl + (rcnt-1)*sl -> tmp0..tmp1
+    jsr edge_bot+UTIL_A
+    bcc @no
+    ldx #3                  ; xr + (rcnt-1)*sr -> tmp3..tmp4
+    jsr edge_bot+UTIL_A
+    bcc @no
+    lda tmp3                ; require xl_bot <= xr_bot
+    cmp tmp0
+    lda tmp4
+    sbc tmp1
+    bcc @no
+    sec
+    rts
+@no:
+    clc
+    rts
+
+; X=0 (xl/sl -> tmp0..1) or X=3 (xr/sr -> tmp3..4); C=1 if in [0, SCR_W-1].
+edge_bot:
+    lda sl+2,x
+    bmi @neg
+    bne @bad
+    lda sl,x
+    sta m1
+    lda sl+1,x
+    sta m1+1
+    jsr mul24_8+UTIL_A
+    clc
+    lda xl,x
+    adc prod
+    sta tmp0,x
+    lda xl+1,x
+    adc prod+1
+    sta tmp1,x
+    lda xl+2,x
+    adc prod+2
+    bne @bad
+    beq @chk
+@neg:
+    cmp #$FF
+    bne @bad
+    lda sl,x
+    ora sl+1,x
+    beq @bad
+    sec
+    lda #0
+    sbc sl,x
+    sta m1
+    lda #0
+    sbc sl+1,x
+    sta m1+1
+    jsr mul24_8+UTIL_A
+    sec
+    lda xl,x
+    sbc prod
+    sta tmp0,x
+    lda xl+1,x
+    sbc prod+1
+    sta tmp1,x
+    lda xl+2,x
+    sbc prod+2
+    bne @bad
+@chk:
+    lda tmp1,x
+    cmp #SCR_W
+    bcs @bad
+    sec
+    rts
+@bad:
+    clc
+    rts
+
+; unsigned 16-bit (m1+1:m1) x 8-bit (m2) -> prod[0..2] via MMC5 multiplier
+mul24_8:
+    lda m1
+    sta $5205
+    lda m2
+    sta $5206
+    lda $5205
+    sta prod
+    lda $5206
+    sta prod+1
+    lda m1+1
+    sta $5205
+    lda $5205
+    clc
+    adc prod+1
+    sta prod+1
+    lda $5206
+    adc #0
+    sta prod+2
+    rts
+
+; signed dx (tmp0/1) over hh rows -> step tmp2..tmp4 (16.8 fixed point)
+edge_step:
+    lda tmp0
+    ora tmp1
+    bne @es_nz
+    sta tmp2                ; vertical edge (dx == 0): step = 0
+    sta tmp3
+    sta tmp4
+    rts
+@es_nz:
+    lda tmp1
+    sta sign
+    bpl @pos
+    sec
+    lda #0
+    sbc tmp0
+    sta tmp0
+    lda #0
+    sbc tmp1
+    sta tmp1
+@pos:
+    lda hh+1
+    beq @small
+    ; very tall edge: halve both until it fits a byte
+    lda hh
+    sta tmp5
+    lda hh+1
+    sta tmp6
+@shr:
+    lsr tmp6
+    ror tmp5
+    lsr tmp1
+    ror tmp0
+    lda tmp6
+    bne @shr
+    lda tmp5
+    bne @div
+    lda #1
+@div:
+    tax
+    bne @tab                ; h >= 1 here
+@small:
+    ldx hh
+    cpx #1
+    bne @tab
+    lda #0                  ; one row: step = dx << 8
+    sta tmp2
+    lda tmp0
+    sta tmp3
+    lda tmp1
+    sta tmp4
+    clv
+    bvc @sign
+@tab:
+    lda tmp0
+    sta m1
+    lda tmp1
+    sta m1+1
+    lda rcp_lo+UTIL_A,x
+    sta m2
+    lda rcp_hi+UTIL_A,x
+    sta m2+1
+    jsr umul16              ; dx * (65536 / h) >> 8
+    lda prod+1
+    sta tmp2
+    lda prod+2
+    sta tmp3
+    lda prod+3
+    sta tmp4
+@sign:
+    lda sign
+    bpl @r
+    sec
+    lda #0
+    sbc tmp2
+    sta tmp2
+    lda #0
+    sbc tmp3
+    sta tmp3
+    lda #0
+    sbc tmp4
+    sta tmp4
+@r:
+    rts
+
 
 ; Scroll the page mapped at $6000 (sh6) vertically in-place by signed NES lines
 ; tmp5 (non-zero, -95..95). Uses an 8x-unrolled 40-byte scanline copier.

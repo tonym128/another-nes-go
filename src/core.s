@@ -704,27 +704,31 @@ vm_frame:
     bpl @setup
 @runall:
     ; run every active thread
-    lda #0
-    sta thread
+    ldx #0
 @run:
-    ldx thread
-    lda th_st,x
-    bne @skip
     lda th_pc_hi,x
     cmp #$FF
-    bne @go
-    lda th_pc_lo,x
-    cmp #$FF
-    beq @skip
-@go:
+    beq @idle
+@try:
+    lda th_st,x
+    bne @skip
+    stx thread
     jsr run_thread
+    ldx thread
     lda req_part
     cmp #$FF
     bne @endrun             ; a new part starts at once, like the original
 @skip:
-    inc thread
-    lda thread
-    cmp #64
+    inx
+    cpx #64
+    bne @run
+    beq @endrun
+@idle:
+    lda th_pc_lo,x
+    cmp #$FF
+    bne @try
+    inx
+    cpx #64
     bne @run
 @endrun:
     jsr read_input
@@ -782,68 +786,102 @@ get_pc:
     asl a
     asl a
     sta tmp1
-    lda ip+1
-    and #$1F
-    ora tmp1
+    lda ip+1                ; $A0xx (the next bank) counts on
+    and #$3F
+    clc
+    adc tmp1
     sta tmp1
     rts
 
+; Fast instructions run with Y = 1 (their first operand) and ip still on the
+; opcode; they leave through vm_next with Y = their length, or vm_goto. The
+; rest (optab entries at op_cold) are subroutines that read with fetchb.
 run_thread:
     ldx thread
-    lda th_pc_lo,x
-    sta tmp0
-    lda th_pc_hi,x
-    sta tmp1
-    jsr set_pc
     lda #0
-    sta brk_flag
     sta csp
-@loop:
-    lda ip+1                ; keep ip below $A000; $A000 holds the next bank
+    lda th_pc_lo,x
+    ldy th_pc_hi,x
+    jmp vm_goto
+
+vm_next:                    ; Y = instruction length
+    tya
+    clc
+    adc ip
+    sta ip
+    bcs vm_carry
+vm_op:
+    ldy #0
+    lda (ip),y
+    iny
+    tax                     ; flags from the opcode
+    bmi @draw
+    cmp #$40
+    bcs @draw
+    cmp #$1B
+    bcs op_kill             ; unknown opcode: stop this thread
+    lda optab_hi,x
+    pha
+    lda optab_lo,x
+    pha
+    rts
+@draw:
+    jmp op_draw
+vm_carry:
+    inc ip+1
+vm_chk:                     ; keep ip below $A000; $A000 holds the next bank
+    lda ip+1
     cmp #$A0
-    bcc @ok
+    bcc vm_op
     sbc #$20
     sta ip+1
     inc code_cur
     jsr map_code_banks
-@ok:
-    ldy #0                  ; inline fetchb for opcode (hottest path in VM)
+    jmp vm_op
+
+op_jmp:                     ; Y = the target's high byte
     lda (ip),y
-    inc ip
-    bne @ok2
-    inc ip+1
-@ok2:
-    sta opcode
-    tax                     ; flags from the opcode
-    bmi @cine
-    cmp #$40
-    bcs @sprite
-    cmp #$1B
-    bcs @bad
-    asl a
     tax
-    lda optab,x
-    sta vecjmp
-    lda optab+1,x
-    sta vecjmp+1
-    jsr @dispatch
-    lda brk_flag
-    beq @loop
-    jmp @save
-@cine:
-    jsr op_draw_cine
-    jmp @loop
-@sprite:
-    jsr op_draw_sprite
-    jmp @loop
-@bad:
-    lda #2                  ; unknown opcode: stop this thread
-    sta brk_flag
-@save:
+    iny
+    lda (ip),y
+    sta ip
+    txa
+    tay
+    jmp vm_page
+vm_goto:                    ; A = pc low, Y = high
+    sta ip
+vm_page:
+    tya
+    lsr a
+    lsr a
+    lsr a
+    lsr a
+    lsr a
+    clc
+    adc code_base
+    cmp code_cur            ; the banks of code_cur are mapped between
+    beq @same               ; instructions
+    sta code_cur
+    jsr map_code_banks      ; keeps Y
+@same:
+    tya
+    and #$1F
+    ora #$80
+    sta ip+1
+    bne vm_op
+
+op_kill:
     ldx thread
-    lda brk_flag
-    cmp #2
-    beq @kill
+    lda #$FF
+    sta th_pc_lo,x
+    sta th_pc_hi,x
+    rts
+
+op_yield:
+    inc ip
+    bne @s
+    inc ip+1
+@s:
     jsr get_pc
     ldx thread
     lda tmp0
@@ -851,12 +889,19 @@ run_thread:
     lda tmp1
     sta th_pc_hi,x
     rts
-@kill:
-    lda #$FF
-    sta th_pc_lo,x
-    sta th_pc_hi,x
-    rts
-@dispatch:
+
+op_cold:                    ; X = opcode
+    inc ip
+    bne @c
+    inc ip+1
+@c:
+    lda cold_lo-$0A,x
+    sta vecjmp
+    lda cold_hi-$0A,x
+    sta vecjmp+1
+    jsr @go
+    jmp vm_chk
+@go:
     jmp (vecjmp)
 
 fetchb:                     ; next bytecode byte -> A
@@ -884,37 +929,57 @@ fetchw:                     ; next big-endian word -> tmp1 (hi) / tmp0 (lo)
 @r:
     rts
 
-optab:
-    .word op_movconst, op_mov, op_add, op_addconst, op_call, op_ret, op_yield, op_jmp
-    .word op_install, op_jnz, op_condjmp, op_setpal, op_tasks, op_selpage, op_fillpage, op_copypage
-    .word op_display, op_kill, op_string, op_sub, op_and, op_or, op_shl, op_shr
-    .word op_sound, op_resource, op_music
+; opcode -> handler - 1 (reached by rts)
+optab_lo:
+    .byte <(op_movconst-1), <(op_mov-1), <(op_add-1), <(op_addconst-1), <(op_call-1), <(op_ret-1), <(op_yield-1)
+    .byte <(op_jmp-1), <(op_install-1), <(op_jnz-1), <(op_condjmp-1), <(op_cold-1), <(op_cold-1), <(op_cold-1)
+    .byte <(op_cold-1), <(op_cold-1), <(op_cold-1), <(op_kill-1), <(op_cold-1), <(op_sub-1), <(op_and-1)
+    .byte <(op_or-1), <(op_cold-1), <(op_cold-1), <(op_cold-1), <(op_cold-1), <(op_cold-1)
+optab_hi:
+    .byte >(op_movconst-1), >(op_mov-1), >(op_add-1), >(op_addconst-1), >(op_call-1), >(op_ret-1), >(op_yield-1)
+    .byte >(op_jmp-1), >(op_install-1), >(op_jnz-1), >(op_condjmp-1), >(op_cold-1), >(op_cold-1), >(op_cold-1)
+    .byte >(op_cold-1), >(op_cold-1), >(op_cold-1), >(op_kill-1), >(op_cold-1), >(op_sub-1), >(op_and-1)
+    .byte >(op_or-1), >(op_cold-1), >(op_cold-1), >(op_cold-1), >(op_cold-1), >(op_cold-1)
+; opcodes $0A.. that are subroutines
+cold_lo:
+    .byte <0, <op_setpal, <op_tasks, <op_selpage, <op_fillpage, <op_copypage, <op_display
+    .byte <0, <op_string, <0, <0, <0, <op_shl, <op_shr
+    .byte <op_sound, <op_resource, <op_music
+cold_hi:
+    .byte >0, >op_setpal, >op_tasks, >op_selpage, >op_fillpage, >op_copypage, >op_display
+    .byte >0, >op_string, >0, >0, >0, >op_shl, >op_shr
+    .byte >op_sound, >op_resource, >op_music
 
 op_movconst:
-    jsr fetchb
+    lda (ip),y
     tax
-    jsr fetchw
-    lda tmp0
-    sta var_lo,x
-    lda tmp1
+    iny
+    lda (ip),y
     sta var_hi,x
-    rts
+    iny
+    lda (ip),y
+    sta var_lo,x
+    iny
+    jmp vm_next
 
 op_mov:
-    jsr fetchb
+    lda (ip),y
     tax
-    jsr fetchb
+    iny
+    lda (ip),y
     tay
     lda var_lo,y
     sta var_lo,x
     lda var_hi,y
     sta var_hi,x
-    rts
+    ldy #3
+    jmp vm_next
 
 op_add:
-    jsr fetchb
+    lda (ip),y
     tax
-    jsr fetchb
+    iny
+    lda (ip),y
     tay
     clc
     lda var_lo,x
@@ -923,12 +988,14 @@ op_add:
     lda var_hi,x
     adc var_hi,y
     sta var_hi,x
-    rts
+    ldy #3
+    jmp vm_next
 
 op_sub:
-    jsr fetchb
+    lda (ip),y
     tax
-    jsr fetchb
+    iny
+    lda (ip),y
     tay
     sec
     lda var_lo,x
@@ -937,44 +1004,60 @@ op_sub:
     lda var_hi,x
     sbc var_hi,y
     sta var_hi,x
-    rts
+    ldy #3
+    jmp vm_next
 
 op_addconst:
-    jsr fetchb
+    lda (ip),y
     tax
-    jsr fetchw
+    iny
+    iny                     ; low byte first
+    lda (ip),y
+    sta tmp0
+    dey
     clc
     lda var_lo,x
     adc tmp0
     sta var_lo,x
     lda var_hi,x
-    adc tmp1
+    adc (ip),y
     sta var_hi,x
-    rts
+    ldy #4
+    jmp vm_next
 
 op_and:
-    jsr fetchb
+    lda (ip),y
     tax
-    jsr fetchw
+    iny
+    iny                     ; low byte first
+    lda (ip),y
+    sta tmp0
+    dey
     lda var_lo,x
     and tmp0
     sta var_lo,x
     lda var_hi,x
-    and tmp1
+    and (ip),y
     sta var_hi,x
-    rts
+    ldy #4
+    jmp vm_next
 
 op_or:
-    jsr fetchb
+    lda (ip),y
     tax
-    jsr fetchw
+    iny
+    iny                     ; low byte first
+    lda (ip),y
+    sta tmp0
+    dey
     lda var_lo,x
     ora tmp0
     sta var_lo,x
     lda var_hi,x
-    ora tmp1
+    ora (ip),y
     sta var_hi,x
-    rts
+    ldy #4
+    jmp vm_next
 
 op_shl:
     jsr fetchb
@@ -1025,11 +1108,18 @@ op_shr:                     ; logical shift, as the original treats it as unsign
     rts
 
 op_call:
-    jsr fetchw
-    lda tmp0
+    lda (ip),y
     pha
-    lda tmp1
+    iny
+    lda (ip),y
     pha
+    lda ip                  ; the return address follows
+    clc
+    adc #3
+    sta ip
+    bcc @n
+    inc ip+1
+@n:
     jsr get_pc
     ldx csp
     cpx #64
@@ -1040,16 +1130,15 @@ op_call:
     sta cs_hi,x
     inc csp
     pla
-    sta tmp1
+    tax
     pla
-    sta tmp0
-    jmp set_pc
+    tay
+    txa
+    jmp vm_goto
 @over:
     pla
     pla
-    lda #2
-    sta brk_flag
-    rts
+    jmp op_kill
 
 op_ret:
     ldx csp
@@ -1057,45 +1146,29 @@ op_ret:
     dex
     stx csp
     lda cs_lo,x
-    sta tmp0
-    lda cs_hi,x
-    sta tmp1
-    jmp set_pc
+    ldy cs_hi,x
+    jmp vm_goto
 @under:
-    lda #2
-    sta brk_flag
-    rts
-
-op_yield:
-    lda #1
-    sta brk_flag
-    rts
-
-op_kill:
-    lda #2
-    sta brk_flag
-    rts
-
-op_jmp:
-    jsr fetchw
-    jmp set_pc
+    jmp op_kill
 
 op_install:
-    jsr fetchb
+    lda (ip),y
     and #63
     tax
-    jsr fetchw
-    lda tmp0
-    sta th_rq_lo,x
-    lda tmp1
+    iny
+    lda (ip),y
     sta th_rq_hi,x
-    lda #1
-    sta rq_any
-    rts
+    iny
+    lda (ip),y
+    sta th_rq_lo,x
+    iny
+    sty rq_any              ; any non-zero value
+    jmp vm_next
 
 op_jnz:                     ; --var; jump if not zero
-    jsr fetchb
+    lda (ip),y
     tax
+    iny
     lda var_lo,x
     bne @d
     dec var_hi,x
@@ -1103,61 +1176,59 @@ op_jnz:                     ; --var; jump if not zero
     dec var_lo,x
     lda var_lo,x
     ora var_hi,x
-    bne op_jmp
-    jmp skip2
-
-skip2:
-    lda ip
-    clc
-    adc #2
-    sta ip
-    bcc @r
-    inc ip+1
-@r:
-    rts
+    beq @no
+    jmp op_jmp
+@no:
+    ldy #4
+    jmp vm_next
 
 op_condjmp:
-    jsr fetchb
+    lda (ip),y
     sta tmp4                ; condition
-    jsr fetchb
-    tax
-    lda var_lo,x
-    sta tmp2                ; b
-    lda var_hi,x
-    sta tmp3
+    iny
+    lda (ip),y
+    tax                     ; b = var X
+    iny
     lda tmp4
     bmi @var
-    and #$40
-    bne @imm16
-    jsr fetchb              ; a = unsigned byte
+    asl a
+    bmi @imm16
+    lda (ip),y              ; a = unsigned byte
     sta tmp0
     lda #0
-    sta tmp1
-    jmp @cmp
+    beq @hi
 @var:
-    jsr fetchb
-    tax
-    lda var_lo,x
+    lda (ip),y
+    sty tmp5
+    tay
+    lda var_lo,y
     sta tmp0
-    lda var_hi,x
-    sta tmp1
-    jmp @cmp
+    lda var_hi,y
+    ldy tmp5
+    bne @hi
 @imm16:
-    jsr fetchw
-@cmp:
-    ; signed compare b (tmp2/3) with a (tmp0/1) -> tmp5: 1 equal, 2 b<a, 4 b>a
-    lda tmp2
+    lda (ip),y
+    sta tmp1
+    iny
+    lda (ip),y
+    sta tmp0
+    lda tmp1
+@hi:
+    sta tmp1
+    iny                     ; Y = the target
+    ; signed compare b with a (tmp0/1): 1 equal, 2 b<a, 4 b>a
+    lda var_lo,x
     cmp tmp0
     bne @ne
-    lda tmp3
+    lda var_hi,x
     cmp tmp1
     bne @ne
     lda #1
     bne @have
 @ne:
-    lda tmp2
+    lda var_lo,x
     cmp tmp0
-    lda tmp3
+    lda var_hi,x
     sbc tmp1
     bvc @nov
     eor #$80
@@ -1177,7 +1248,10 @@ op_condjmp:
     beq @no
     jmp op_jmp
 @no:
-    jmp skip2
+    iny
+    iny
+    jmp vm_next
+
 ; per condition: which results (bit0 equal, bit1 less, bit2 greater) jump
 cond_mask: .byte 1, 6, 4, 5, 2, 3, 0, 0
 
@@ -1608,25 +1682,6 @@ op_display:
 ;   record: +0 segment bank (0 = text), shape: +1/+2 offset, +3/+4 x,
 ;   +5/+6 y, +7/+8 zoom;  text: +1/+2 string id, +3 x, +4 y, +5 colour
 
-; A = segment bank, tmp0/tmp1 = offset, ptx/pty/zoom set
-draw_shape_lazy:
-    sta stage
-    lda tmp0
-    sta stage+1
-    lda tmp1
-    sta stage+2
-    lda ptx
-    sta stage+3
-    lda ptx+1
-    sta stage+4
-    lda pty
-    sta stage+5
-    lda pty+1
-    sta stage+6
-    lda zoom
-    sta stage+7
-    lda zoom+1
-    sta stage+8
 ; stage holds a record: keep it for later, or draw it now onto page 0
 draw_lazy:
     ldx work_page
@@ -2001,9 +2056,9 @@ op_resource:
     sec
     sbc #<16000
     sta req_part
-    lda #2                  ; end this thread's turn
-    sta brk_flag
-    rts
+    pla                     ; end this thread (not back to op_cold)
+    pla
+    jmp op_kill
 @low:
     lda tmp1
     bne @r                  ; resource numbers above 255 aren't bitmaps
@@ -2032,137 +2087,134 @@ op_resource:
     rts
 
 ; ================================================================ drawing ops
-op_draw_cine:
-    jsr fetchb
-    sta tmp0
-    lda opcode              ; offset = ((op << 8) | b) << 1
-    asl tmp0
+; X = opcode ($40 up), Y = 1
+op_draw:
+    stx opcode
+    lda #64
+    sta stage+7
+    lda #0
+    sta stage+4
+    sta stage+6
+    sta stage+8
+    lda cin_base
+    sta stage
+    txa
+    bpl op_draw_sprite
+    lda (ip),y              ; offset = ((op << 8) | b) << 1
+    asl a
+    sta stage+1
+    lda opcode
     rol a
-    sta tmp1
-    jsr fetchb
-    sta ptx
-    lda #0
-    sta ptx+1
-    jsr fetchb
-    sta pty
-    lda #0
-    sta pty+1
-    lda pty                 ; y > 199: y = 199, x += y - 199
-    cmp #200
+    sta stage+2
+    iny
+    lda (ip),y
+    sta stage+3
+    iny
+    lda (ip),y
+    iny
+    cmp #200                ; y > 199: y = 199, x += y - 199
     bcc @y
-    sec
     sbc #199
     clc
-    adc ptx
-    sta ptx
-    bcc @c
-    inc ptx+1
-@c:
+    adc stage+3
+    sta stage+3
     lda #199
-    sta pty
+    bcc @y
+    inc stage+4
 @y:
-    lda #64
-    sta zoom
-    lda #0
-    sta zoom+1
-    lda cin_base
-    jmp draw_shape_lazy
+    sta stage+5
+op_draw_go:                 ; Y = length: past the instruction, then draw
+    tya
+    clc
+    adc ip
+    sta ip
+    bcc @d
+    inc ip+1
+@d:
+    jsr draw_lazy
+    jmp vm_chk
 
 op_draw_sprite:
-    jsr fetchw              ; offset << 1
-    asl tmp0
-    rol tmp1
-    lda tmp0
-    pha
-    lda tmp1
-    pha
-    ; x
-    jsr fetchb
-    sta ptx
-    lda #0
-    sta ptx+1
+    iny                     ; offset << 1
+    lda (ip),y
+    asl a
+    sta stage+1
+    dey
+    lda (ip),y
+    rol a
+    sta stage+2
+    iny
+    iny
+    lda (ip),y              ; x: 16-bit, a variable, a byte, or a byte + $100
+    iny
+    sta stage+3
     lda opcode
-    and #$20
-    bne @x8
-    lda opcode
-    and #$10
-    bne @xvar
-    lda ptx                 ; 16-bit immediate
-    sta ptx+1
-    jsr fetchb
-    sta ptx
-    jmp @y
-@xvar:
-    ldx ptx
-    lda var_lo,x
-    sta ptx
-    lda var_hi,x
-    sta ptx+1
-    jmp @y
-@x8:
-    lda opcode
-    and #$10
+    and #$30
+    beq @x16
+    cmp #$20
     beq @y
-    inc ptx+1               ; + $100
-@y:
-    jsr fetchb
-    sta pty
-    lda #0
-    sta pty+1
-    lda opcode
-    and #$08
-    bne @z
-    lda opcode
-    and #$04
-    bne @yvar
-    lda pty
-    sta pty+1
-    jsr fetchb
-    sta pty
-    jmp @z
-@yvar:
-    ldx pty
+    bcs @x9
+    ldx stage+3
     lda var_lo,x
-    sta pty
+    sta stage+3
     lda var_hi,x
-    sta pty+1
+    sta stage+4
+    jmp @y
+@x16:
+    lda stage+3
+    sta stage+4
+    lda (ip),y
+    iny
+    sta stage+3
+    jmp @y
+@x9:
+    inc stage+4
+@y:
+    lda (ip),y              ; y: 16-bit, a variable, or a byte
+    iny
+    sta stage+5
+    lda opcode
+    and #$0C
+    beq @y16
+    cmp #$04
+    bne @z
+    ldx stage+5
+    lda var_lo,x
+    sta stage+5
+    lda var_hi,x
+    sta stage+6
+    jmp @z
+@y16:
+    lda stage+5
+    sta stage+6
+    lda (ip),y
+    iny
+    sta stage+5
 @z:
-    lda #64
-    sta zoom
-    lda #0
-    sta zoom+1
-    lda cin_base
-    sta tmp7
-    lda opcode
-    and #$02
-    bne @z2
-    lda opcode
-    and #$01
-    beq @zd
-    jsr fetchb
+    lda opcode              ; zoom: 1, a variable, a byte, or 1 from segment 2
+    and #$03
+    beq @go
+    cmp #$02
+    beq @z8
+    bcs @seg2
+    lda (ip),y
+    iny
     tax
     lda var_lo,x
-    sta zoom
+    sta stage+7
     lda var_hi,x
-    sta zoom+1
-    jmp @zd
-@z2:
-    lda opcode
-    and #$01
-    beq @z8
-    lda vid2_base
-    sta tmp7
-    jmp @zd
+    sta stage+8
+@go:
+    jmp op_draw_go
 @z8:
-    jsr fetchb
-    sta zoom
-@zd:
-    pla
-    sta tmp1
-    pla
-    sta tmp0
-    lda tmp7
-    jmp draw_shape_lazy
+    lda (ip),y
+    iny
+    sta stage+7
+    jmp op_draw_go
+@seg2:
+    lda vid2_base
+    sta stage
+    jmp op_draw_go
 
 ; A = first bank of the segment, tmp0/tmp1 = offset; draw shape at ptx/pty
 draw_at:
@@ -2354,14 +2406,11 @@ draw_shape:
     and #$3F
     cmp #2
     beq @h
-    lsr a                   ; 1: a link to a baked shape
-    bne @bad
+    tax                     ; else a link to a baked shape
     lda #ROM|EXT_BANK       ; (draw_at maps the code banks again)
     sta sh8
     sta MMC5_BANK8
     jmp bk_draw
-@bad:
-    rts
 @h:
     ; origin = point - (bx, by) * zoom
     jsr pfetch
@@ -2992,7 +3041,7 @@ quad_slice:
     lda vx_hi+1,x
     sbc vx_hi,x
     sta tmp1
-    jsr edge_step
+    jsr edge_step+UTIL_A
     lda tmp2
     sta sr
     lda tmp3
@@ -3014,7 +3063,7 @@ quad_slice:
     lda vx_hi-1,x
     sbc vx_hi,x
     sta tmp1
-    jsr edge_step
+    jsr edge_step+UTIL_A
     lda tmp2
     sta sl
     lda tmp3
@@ -3094,7 +3143,7 @@ quad_slice:
     lda rcnt
     cmp #3
     bcc @line
-    jsr check_onscr
+    jsr check_onscr+UTIL_A
     bcc @line
     lda mode
     bne @onscr_gen
@@ -3380,202 +3429,6 @@ rect_tpal:
     lda #>TILEPAL
     sta tpp+1
     jmp util_span_tpal+UTIL_A
-
-; Return C=1 if slice stays in [0, SCR_W-1] with xl <= xr for all rcnt rows.
-check_onscr:
-    lda xl+2
-    ora xr+2
-    bne @no
-    lda xl+1
-    cmp #SCR_W
-    bcs @no
-    lda xr+1
-    cmp #SCR_W
-    bcs @no
-    lda xr
-    cmp xl
-    lda xr+1
-    sbc xl+1
-    bcc @no
-    ldx rcnt
-    dex
-    stx m2
-    ldx #0                  ; xl + (rcnt-1)*sl -> tmp0..tmp1
-    jsr edge_bot
-    bcc @no
-    ldx #3                  ; xr + (rcnt-1)*sr -> tmp3..tmp4
-    jsr edge_bot
-    bcc @no
-    lda tmp3                ; require xl_bot <= xr_bot
-    cmp tmp0
-    lda tmp4
-    sbc tmp1
-    bcc @no
-    sec
-    rts
-@no:
-    clc
-    rts
-
-; X=0 (xl/sl -> tmp0..1) or X=3 (xr/sr -> tmp3..4); C=1 if in [0, SCR_W-1].
-edge_bot:
-    lda sl+2,x
-    bmi @neg
-    bne @bad
-    lda sl,x
-    sta m1
-    lda sl+1,x
-    sta m1+1
-    jsr mul24_8
-    clc
-    lda xl,x
-    adc prod
-    sta tmp0,x
-    lda xl+1,x
-    adc prod+1
-    sta tmp1,x
-    lda xl+2,x
-    adc prod+2
-    bne @bad
-    beq @chk
-@neg:
-    cmp #$FF
-    bne @bad
-    lda sl,x
-    ora sl+1,x
-    beq @bad
-    sec
-    lda #0
-    sbc sl,x
-    sta m1
-    lda #0
-    sbc sl+1,x
-    sta m1+1
-    jsr mul24_8
-    sec
-    lda xl,x
-    sbc prod
-    sta tmp0,x
-    lda xl+1,x
-    sbc prod+1
-    sta tmp1,x
-    lda xl+2,x
-    sbc prod+2
-    bne @bad
-@chk:
-    lda tmp1,x
-    cmp #SCR_W
-    bcs @bad
-    sec
-    rts
-@bad:
-    clc
-    rts
-
-; unsigned 16-bit (m1+1:m1) x 8-bit (m2) -> prod[0..2] via MMC5 multiplier
-mul24_8:
-    lda m1
-    sta $5205
-    lda m2
-    sta $5206
-    lda $5205
-    sta prod
-    lda $5206
-    sta prod+1
-    lda m1+1
-    sta $5205
-    lda $5205
-    clc
-    adc prod+1
-    sta prod+1
-    lda $5206
-    adc #0
-    sta prod+2
-    rts
-
-; signed dx (tmp0/1) over hh rows -> step tmp2..tmp4 (16.8 fixed point)
-edge_step:
-    lda tmp0
-    ora tmp1
-    bne @es_nz
-    sta tmp2                ; vertical edge (dx == 0): step = 0
-    sta tmp3
-    sta tmp4
-    rts
-@es_nz:
-    lda tmp1
-    sta sign
-    bpl @pos
-    sec
-    lda #0
-    sbc tmp0
-    sta tmp0
-    lda #0
-    sbc tmp1
-    sta tmp1
-@pos:
-    lda hh+1
-    beq @small
-    ; very tall edge: halve both until it fits a byte
-    lda hh
-    sta tmp5
-    lda hh+1
-    sta tmp6
-@shr:
-    lsr tmp6
-    ror tmp5
-    lsr tmp1
-    ror tmp0
-    lda tmp6
-    bne @shr
-    lda tmp5
-    bne @div
-    lda #1
-@div:
-    tax
-    jmp @tab
-@small:
-    ldx hh
-    cpx #1
-    bne @tab
-    lda #0                  ; one row: step = dx << 8
-    sta tmp2
-    lda tmp0
-    sta tmp3
-    lda tmp1
-    sta tmp4
-    jmp @sign
-@tab:
-    lda tmp0
-    sta m1
-    lda tmp1
-    sta m1+1
-    lda rcp_lo+UTIL_A,x
-    sta m2
-    lda rcp_hi+UTIL_A,x
-    sta m2+1
-    jsr umul16              ; dx * (65536 / h) >> 8
-    lda prod+1
-    sta tmp2
-    lda prod+2
-    sta tmp3
-    lda prod+3
-    sta tmp4
-@sign:
-    lda sign
-    bpl @r
-    sec
-    lda #0
-    sbc tmp2
-    sta tmp2
-    lda #0
-    sbc tmp3
-    sta tmp3
-    lda #0
-    sbc tmp4
-    sta tmp4
-@r:
-    rts
 
 ; one row down for both edges (rows above the screen)
 edge_adv:
@@ -4118,11 +3971,11 @@ fill_page:                  ; A = page, colour in c0/c1
     tax
     lda #$FF
     sta pdsrc,x
-    lda #<util_fill_fast    ; the unrolled fill lives in the util bank
-    sta vecjmp
-    lda #>util_fill_fast
-    sta vecjmp+1
-    jsr call_util
+    lda #ROM|EXT_BANK       ; the unrolled fill lives in the extension bank
+    sta sh8
+    sta MMC5_BANK8
+    jsr util_fill_fast
+    jsr map_code_banks
     jmp map_work
 
 ; copy page tmp6 -> tmp7. If tmp7 still holds a copy of tmp6 (nothing has
