@@ -4,13 +4,14 @@ import (
 	"fmt"
 
 	"github.com/tonym128/another-nes-go/internal/awbase"
+	"github.com/tonym128/another-nes-go/internal/awvm"
 	"github.com/tonym128/another-nes-go/internal/bake"
 )
 
 // bakeShapes replaces polygon decoding by baked scanlines for as many shapes
 // as the banks still free hold, changing the bytecode and polygon data
 // already placed in rom.
-func bakeShapes(rom *Rom, data *awbase.Data, present map[int]awbase.PartRes, merge, exact bool,
+func bakeShapes(rom *Rom, data *awbase.Data, present map[int]awbase.PartRes, merge, exact bool, prof *awvm.Profile,
 	log func(string, ...any)) error {
 	type blob struct {
 		first int
@@ -46,7 +47,14 @@ func bakeShapes(rom *Rom, data *awbase.Data, present map[int]awbase.PartRes, mer
 		if err != nil {
 			return nil, err
 		}
-		segs[res] = &bake.Segment{Data: b.data}
+		segs[res] = &bake.Segment{Data: b.data, Bank: b.first, Draws: map[int]int{}}
+		if prof != nil {
+			for k, n := range prof.Draws {
+				if k.Res == res {
+					segs[res].Draws[k.Off] = n
+				}
+			}
+		}
 		return segs[res], nil
 	}
 	var parts []*bake.Part

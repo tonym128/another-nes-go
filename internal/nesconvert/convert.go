@@ -468,7 +468,7 @@ func Convert(dataDir, outPath string, cfg *Config, rt nesruntime.Runtime,
 		}
 	}
 	if cfg.Bake {
-		if err := bakeShapes(rom, data, presentSet, cfg.BakeMerge, cfg.BakeExact, log); err != nil {
+		if err := bakeShapes(rom, data, presentSet, cfg.BakeMerge, cfg.BakeExact, prof, log); err != nil {
 			return nil, err
 		}
 	}

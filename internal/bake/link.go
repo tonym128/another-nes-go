@@ -19,7 +19,11 @@ type Part struct {
 }
 
 // Segment is a polygon resource, padded to whole ROM banks (64 KB at most).
-type Segment struct{ Data []byte }
+type Segment struct {
+	Data  []byte
+	Bank  int         // ROM bank its first byte is in
+	Draws map[int]int // how often a trial run drew the shape at an offset (may be nil)
+}
 
 // Options limit and tune Link.
 type Options struct {
@@ -35,6 +39,7 @@ type Result struct {
 	Shapes, Skipped      int // shapes (polygon trees) baked / left as they were
 	Draws, Merged, Runs  int // draw ops baked one by one / merged / into this many
 	Bytes, Links, Blocks int
+	InGaps               int // of Bytes, put where polygons were
 }
 
 type op struct {
@@ -247,15 +252,68 @@ func runs(ops []op, targets map[int]bool, baked func(op) bool) []run {
 	return out
 }
 
+// gap is a run of polygon bytes nothing reads any more, within one bank.
+type gap struct {
+	seg      *Segment
+	from, to int
+}
+
 type packer struct {
 	first, max int
+	gaps       []gap
+	fill       []func() // writes to gaps, once everything is known to fit
 	banks      [][]byte
 	at         map[string][2]int
 	bytes      int
+	inGaps     int
 }
 
+// addGaps offers a segment's unread bytes, except the first `reserve` of
+// them (for links), which it leaves unmarked in used.
+func (k *packer) addGaps(s *Segment, used []bool, reserve int) {
+	for a := 0; a < len(used); {
+		if used[a] {
+			a++
+			continue
+		}
+		b := a
+		for b < len(used) && !used[b] && b/bankSize == a/bankSize {
+			b++
+		}
+		if n := min(b-a, reserve); n > 0 {
+			reserve -= n
+			a += n
+		}
+		if b-a >= 16 {
+			k.gaps = append(k.gaps, gap{s, a, b})
+			for i := a; i < b; i++ {
+				used[i] = true
+			}
+		}
+		a = b
+	}
+}
+
+// put places a block once: in the gap it fits closest, else in a new bank.
 func (k *packer) put(b []byte) ([2]int, bool) {
 	if a, ok := k.at[string(b)]; ok {
+		return a, true
+	}
+	best := -1
+	for i, g := range k.gaps {
+		if n := g.to - g.from; n >= len(b) && (best < 0 || n < k.gaps[best].to-k.gaps[best].from) {
+			best = i
+		}
+	}
+	if best >= 0 {
+		g := &k.gaps[best]
+		s, from := g.seg, g.from
+		k.fill = append(k.fill, func() { copy(s.Data[from:], b) })
+		g.from += len(b)
+		a := [2]int{s.Bank + from/bankSize, 0xA000 + from%bankSize}
+		k.at[string(b)] = a
+		k.bytes += len(b)
+		k.inGaps += len(b)
 		return a, true
 	}
 	for i := 0; ; i++ {
@@ -330,7 +388,10 @@ func Link(parts []*Part, o Options) (*Result, error) {
 		for _, l := range ls {
 			work += 2000 + 350*len(l.spans) // decoding cycles saved, about
 		}
-		s.value = float64(work*len(s.ops)) / float64(s.bytes+linkSize)
+		// Shapes the trial runs drew come first; how many ops draw a shape
+		// stands in for the rest.
+		times := float64(s.seg.Draws[s.off]) + 0.05*float64(len(s.ops))
+		s.value = float64(work) * times / float64(s.bytes+linkSize)
 		keep = append(keep, s)
 	}
 	total := len(order)
@@ -375,7 +436,27 @@ func Link(parts []*Part, o Options) (*Result, error) {
 			}
 		}
 
+		// Blocks may also go where polygons were; links take the gaps from
+		// the start of a segment and blocks from its end.
+		gapsDone := map[*Segment]bool{}
 		pk := &packer{first: o.FirstBank, max: o.MaxBanks, at: map[string][2]int{}}
+		reserve := map[*Segment]int{}
+		for _, s := range keep {
+			for _, q := range s.ops {
+				reserve[s.seg] += linkSize + 4 // two more bytes, and odd addresses
+				if q.seg != q.part.Poly {
+					reserve[q.part.Poly] += linkSize + 4 // a merged run's
+				}
+			}
+		}
+		for _, p := range parts {
+			for _, s := range []*Segment{p.Poly, p.Poly2} {
+				if s != nil && !gapsDone[s] {
+					gapsDone[s] = true
+					pk.addGaps(s, used[s], reserve[s])
+				}
+			}
+		}
 		type linkKey struct {
 			seg *Segment
 			to  [2]int
@@ -464,6 +545,9 @@ func Link(parts []*Part, o Options) (*Result, error) {
 		for _, x := range patches {
 			copy(x.part.Code[x.pc:], x.b)
 		}
+		for _, f := range pk.fill {
+			f()
+		}
 		for k, at := range links {
 			b := []byte{0x01, 0x80 | byte(k.to[0]), byte(k.to[1]), byte(k.to[1] >> 8)}
 			if k.raw >= 0 {
@@ -478,12 +562,12 @@ func Link(parts []*Part, o Options) (*Result, error) {
 			}
 			res.Banks = append(res.Banks, b)
 		}
-		res.Bytes, res.Links, res.Blocks = pk.bytes, len(links), len(pk.at)
+		res.Bytes, res.Links, res.Blocks, res.InGaps = pk.bytes, len(links), len(pk.at), pk.inGaps
 		return res, nil
 	}
 }
 
 func (r *Result) String() string {
-	return fmt.Sprintf("%d of %d shapes baked: %d draws, %d more merged into %d; %d B in %d banks, %d links",
-		r.Shapes, r.Shapes+r.Skipped, r.Draws, r.Merged, r.Runs, r.Bytes, len(r.Banks), r.Links)
+	return fmt.Sprintf("%d of %d shapes baked: %d draws, %d more merged into %d; %d B (%d in place of polygons) in %d banks, %d links",
+		r.Shapes, r.Shapes+r.Skipped, r.Draws, r.Merged, r.Runs, r.Bytes, r.InGaps, len(r.Banks), r.Links)
 }

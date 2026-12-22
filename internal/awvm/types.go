@@ -47,7 +47,11 @@ type Profile struct {
 	Bitmaps   *ordmap.Map[BMKey, int]
 	PartsSeen []int
 	Seconds   *ordmap.Map[int, float64]
+	Draws     map[DrawKey]int
 }
+
+// DrawKey keys how often a shape was drawn: its polygon resource and offset.
+type DrawKey struct{ Res, Off int }
 
 // NewProfile makes an empty profile.
 func NewProfile() *Profile {
@@ -57,6 +61,7 @@ func NewProfile() *Profile {
 		Stale:   ordmap.New[StaleKey, []float64](),
 		Bitmaps: ordmap.New[BMKey, int](),
 		Seconds: ordmap.New[int, float64](),
+		Draws:   map[DrawKey]int{},
 	}
 }
 

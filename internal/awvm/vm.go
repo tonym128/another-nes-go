@@ -660,6 +660,7 @@ func (vm *VM) opCine(op byte) {
 		x += y - 199
 		y = 199
 	}
+	vm.Prof.Draws[DrawKey{vm.Parts[vm.Part].Poly, off}]++
 	vm.drawShape(vm.Poly, off, x, y, 64, 0xFF, 0)
 }
 
@@ -684,16 +685,17 @@ func (vm *VM) opSprite(op byte) {
 			y = int(vm.Vars[y])
 		}
 	}
-	zoom, seg := 64, vm.Poly
+	zoom, seg, res := 64, vm.Poly, vm.Parts[vm.Part].Poly
 	if op&0x02 != 0 {
 		if op&0x01 != 0 {
-			seg = vm.Poly2
+			seg, res = vm.Poly2, vm.Parts[vm.Part].Poly2
 		} else {
 			zoom = vm.b()
 		}
 	} else if op&0x01 != 0 {
 		zoom = int(vm.Vars[vm.b()]) & 0xFFFF
 	}
+	vm.Prof.Draws[DrawKey{res, off}]++
 	vm.drawShape(seg, off, x, y, zoom, 0xFF, 0)
 }
 

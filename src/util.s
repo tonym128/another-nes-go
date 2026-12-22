@@ -2276,8 +2276,14 @@ util_display_prep:
     sta up_next
     lda front
     sta up_page
-    lda dpcm_active         ; $C000 is the sample's: send all, shadows go stale
+    lda dpcm_active         ; $C000 is the sample's while it plays: send all,
+    beq @filter             ; and the shadows go stale
+    lda $4015
+    and #$10
+    bne @playing
+    sta dpcm_active         ; it has ended since
     beq @filter
+@playing:
     lda shown_pt
     eor #1
     beq @st0
