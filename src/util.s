@@ -2096,6 +2096,33 @@ util_display_pace:
     beq @shownow
 @drop:
     inc drops
+    ; the front page keeps the dead frame's pending state; discard it so
+    ; before_write never materialises a frame that was never shown. Keep it
+    ; while another page still waits to copy from this one: that copy must
+    ; see the frame as it was drawn. (Page 0 is never deferred, so for it
+    ; this is a no-op.)
+    ldy #0
+@g:
+    cpy front
+    beq @skip
+    lda pkind,y
+    cmp #2
+    bne @skip
+    lda pfa,y
+    cmp front
+    bne @skip
+    jmp @keep              ; referenced: leave the pending state alone
+@skip:
+    iny
+    cpy #4
+    bcc @g
+    ldx front              ; unreferenced: drop the dead frame
+    lda #0
+    sta pkind,x
+    sta pend_lo,x
+    sta pend_hi,x
+    sta pscroll,x
+@keep:
     clc
     rts
 @shownow:
