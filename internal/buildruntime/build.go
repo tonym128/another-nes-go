@@ -592,5 +592,104 @@ func genUpload(out string, winRow int) error {
 		}
 		copy(bank3[copyBase+r*copyStride:], rc)
 	}
+	// diff_row_0..11 at 0x0E00 + r*0x100 ($AE00 + r*0x100):
+	// Compares 5 tiles starting at X between $6000 (front) and $C000 (shadow).
+	// On match: returns C=0. On mismatch: copies all 5 tiles from $6000->$C000
+	// starting at tmp3 (saved X) and returns C=1.
+	const diffBase = 0x0E00
+	const diffStride = 0x100
+	for r := range 12 {
+		var dc []byte
+		// Save start X into tmp3 ($002E? No, caller stores X in $00, or pass via $03? Wait: caller stores X in tmp3!)
+		// Actually compare loop uses X=col, Y=4..0. If dirty, jump to copy at fixed offset.
+		// Split 8 lines into 2x4 so every BNE fits easily within +127.
+		// Layout: [first 4 lines] [BEQ +3; JMP dirty] [last 4 lines] [INX;DEY;BMI+3;JMP entry] [CLC;RTS] [dirty: ...]
+		var bne1 []int
+		for line := range 4 {
+			for plane := range 2 {
+				off := r*320 + line*40 + plane*tilesW
+				src := 0x6000 + off
+				dst := 0xC000 + off
+				dc = append(dc, 0xBD, byte(src), byte(src>>8), 0xDD, byte(dst), byte(dst>>8), 0xD0, 0x00)
+				bne1 = append(bne1, len(dc)-1)
+			}
+		}
+		// Skip trampoline when matched: JMP cont
+		dc = append(dc, 0x4C, 0x00, 0x00)
+		skipJmp := len(dc) - 2
+		// Midpoint dirty trampoline: JMP dirty
+		midDirty := len(dc)
+		dc = append(dc, 0x4C, 0x00, 0x00)
+		midJmp := len(dc) - 2
+		contOff := len(dc)
+		contAddr := uint16(0xA000 + diffBase + r*diffStride + contOff)
+		dc[skipJmp], dc[skipJmp+1] = byte(contAddr), byte(contAddr>>8)
+		for _, bp := range bne1 {
+			dc[bp] = byte(midDirty - (bp + 1))
+		}
+		var bne2 []int
+		for line := 4; line < 8; line++ {
+			for plane := range 2 {
+				off := r*320 + line*40 + plane*tilesW
+				src := 0x6000 + off
+				dst := 0xC000 + off
+				dc = append(dc, 0xBD, byte(src), byte(src>>8), 0xDD, byte(dst), byte(dst>>8), 0xD0, 0x00)
+				bne2 = append(bne2, len(dc)-1)
+			}
+		}
+		entry := uint16(0xA000 + diffBase + r*diffStride)
+		dc = append(dc, 0xE8, 0x88, 0x30, 0x03, 0x4C, byte(entry), byte(entry>>8))
+		dc = append(dc, 0x18, 0x60) // CLC; RTS
+		dirtyOff := len(dc)
+		dirtyAddr := uint16(0xA000 + diffBase + r*diffStride + dirtyOff)
+		dc[midJmp], dc[midJmp+1] = byte(dirtyAddr), byte(dirtyAddr>>8)
+		for _, bp := range bne2 {
+			rel := dirtyOff - (bp + 1)
+			if rel > 127 || rel < -128 {
+				return fmt.Errorf("diff_row_%d BNE overflow: %d", r, rel)
+			}
+			dc[bp] = byte(rel)
+		}
+		// Dirty: reload X from caller-provided zp? Caller sets X in $02 (tmp0? Let's use $0009=tmp3? No, read from label? Pass X in A on entry, saved in $02? Even simpler: STA $0002? Let's pass X in $0006!)
+		// Wait: inside util_shadow_filter we pass `tmp3` via dedicated ZP addr passed in `diffBase`: actually STX $F2 right at start? No, STX $F2 costs 2B and saves caller setup!
+		// Even simpler: use $00F2 (free ZP): caller puts start X in $F2 before JSR, and keeps X=start, Y=4.
+		dc = append(dc, 0xA6, 0xF5, 0xA0, 0x04) // LDX $F2; LDY #4
+		cpStart := len(dc)
+		for line := range 8 {
+			for plane := range 2 {
+				off := r*320 + line*40 + plane*tilesW
+				src := 0x6000 + off
+				dst := 0xC000 + off
+				dc = append(dc, 0xBD, byte(src), byte(src>>8), 0x9D, byte(dst), byte(dst>>8))
+			}
+		}
+		// INX; DEY; BPL cpStart; SEC; RTS
+		cpBack := cpStart - (len(dc) + 4)
+		dc = append(dc, 0xE8, 0x88, 0x10, byte(cpBack), 0x38, 0x60)
+		if len(dc) > diffStride {
+			return fmt.Errorf("diff_row_%d is %d bytes, over %d", r, len(dc), diffStride)
+		}
+		copy(bank3[diffBase+r*diffStride:], dc)
+	}
+	// copy_full ($BA00): copies 3840 bytes from $6000 -> $C000 (15 pages)
+	cf := []byte{
+		0xA9, 0x01, 0xE0, 0x00, 0xF0, 0x01, 0x0A, // A = (X==0 ? 1 : 2)
+		0x85, 0x02,                               // STA tmp0 ($02)
+		0x25, 0xF6,                               // AND shd_init ($F6)
+		0xF0, 0x02,                               // BEQ do_init
+		0x18, 0x60,                               // CLC; RTS
+		0xA5, 0x02, 0x05, 0xF6, 0x85, 0xF6,       // ORA shd_init; STA shd_init
+		0xA9, 0xFF, 0xA0, 0x05, 0x99, 0xE9, 0x00, 0x88, 0x10, 0xFA, // fill up_chunks=$FF
+		0xA9, 0x00, 0x85, 0x08, 0x85, 0x0A, // LDA #0; STA ptr0; STA ptr1
+		0xA9, 0x60, 0x85, 0x09,             // LDA #$60; STA ptr0+1
+		0xA9, 0xC0, 0x85, 0x0B,             // LDA #$C0; STA ptr1+1
+		0xA2, 0x0F, 0xA8,                   // LDX #15; TAY
+		0xB1, 0x08, 0x91, 0x0A,             // LDA (ptr0),Y; STA (ptr1),Y
+		0xC8, 0xD0, 0xF9,                   // INY; BNE -7
+		0xE6, 0x09, 0xE6, 0x0B,             // INC ptr0+1; INC ptr1+1
+		0xCA, 0xD0, 0xF2,                   // DEX; BNE -14
+		0x38, 0x60,                         // SEC; RTS
+	}
+	copy(bank3[0x1A00:], cf)
 	return os.WriteFile(filepath.Join(out, "upload3.bin"), bank3, 0o644)
 }

@@ -49,5 +49,5 @@ func NesHeader(prgBanks int) ([]byte, error) {
 		return nil, fmt.Errorf("needs exponent-multiplier notation for >255 PRG banks")
 	}
 	return []byte{0x4E, 0x45, 0x53, 0x1A, byte(prg16 & 0xFF), 0,
-		0x50, 0x08, 0, 0, 0x09, 0x07, 0, 0, 0, 0}, nil
+		0x50, 0x08, 0, 0, 0x0A, 0x07, 0, 0, 0, 0}, nil
 }

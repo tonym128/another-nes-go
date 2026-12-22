@@ -250,6 +250,9 @@ irq_ch:    .res 1      ; IRQ-only: active chunk index (0..3)
 pscroll:   .res 4      ; deferred vertical scroll (signed NES lines) per page (0 = none)
 
 ; ---------------------------------------------------------------- RAM
+shd_tx:    .res 1
+shd_init:  .res 1
+pwait:     .res 1
 .segment "BSS"
 var_lo:    .res 256    ; $0200
 var_hi:    .res 256    ; $0300
@@ -319,4 +322,4 @@ skip_map:  .res 16     ; per-part hold-Start skip target ($FF = not skippable)
 dpcm_active:.res 1     ; non-zero while a 2A03 DPCM hero SFX is playing
 dpcm_ch:    .res 1     ; VM channel 0-3 that triggered the active DPCM SFX
 CULL_W = 0   ; perf experiment: drop polygons with bbw+bbh <= N (320x200 units); 0 = off
-
+PACE_WAIT   = 1        ; NMIs to wait for an in-flight upload before dropping

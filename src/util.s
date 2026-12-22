@@ -2095,12 +2095,28 @@ util_display_pace:
     bne @drop
     beq @shownow
 @drop:
+    lda pwait               ; wait up to PACE_WAIT NMIs for in-flight upload
+    cmp #PACE_WAIT
+    bcs @dodrop
+    inc pwait
+    lda nmi_count
+@pw:
+    cmp nmi_count
+    beq @pw
+    lda up_state
+    ora flip_pend
+    bne @drop
+    beq @shownow
+@dodrop:
+    lda #0
+    sta pwait
     inc drops
     clc
     rts
 @shownow:
     lda #0
     sta drops
+    sta pwait
     sec
     rts
 
@@ -2203,9 +2219,122 @@ util_display_prep:
     sta up_next
     lda front
     sta up_page
+    lda dpcm_active
+    bne @sf_go
+    jsr util_shadow_filter
+    lda sub_pend
+    ora tmp3
+    bne @sf_go
+    sta up_state
+    lda #1
+    sta flip_pend
+    rts
+@sf_go:
     lda #1
     sta up_state
     rts
+
+util_shadow_filter:
+
+    lda shA
+    pha
+    lda shC
+    pha
+
+    lda #ROM|(UPLOAD_BANK+3)
+    sta shA
+    sta MMC5_BANKA
+    lda shown_pt
+    eor #1
+    tax
+    clc
+    adc #4
+    sta shC
+    sta MMC5_BANKC
+    jsr $BA00
+    bcc @sfd
+    jmp @sfout
+@sfd:
+    lda #0
+    sta tmp3
+    sta tmp0                ; row 0..11
+@sfrw:
+    lsr a                   ; C = odd row
+    tax
+    lda up_chunks,x
+    bcc @sflo
+    lsr a
+    lsr a
+    lsr a
+    lsr a
+@sflo:
+    and #$0F
+    beq @sfnr
+    sta tmp1                ; 4-bit row mask
+    lda #$AE
+    clc
+    adc tmp0
+    sta vecjmp+1
+    lda #0
+    sta vecjmp
+    sta tmp2                ; ch 0..3
+@sfch:
+    ldx tmp2
+    lda tmp1
+    and shd_bit,x
+    beq @sfnc
+    txa
+    asl a
+    asl a
+    adc tmp2
+    sta shd_tx
+    tax
+    ldy #4
+    jsr @sfcall
+    bcc @sfcl0
+    inc tmp3
+    bcs @sfnc
+@sfcl0:
+    lda tmp0
+    lsr a
+    tax
+    ldy tmp2
+    lda shd_bit,y
+    eor #$FF
+    bcc @sfcl
+    asl a
+    asl a
+    asl a
+    asl a
+    ora #$0F
+@sfcl:
+    and up_chunks,x
+    sta up_chunks,x
+@sfnc:
+    inc tmp2
+    lda tmp2
+    cmp #4
+    bne @sfch
+@sfnr:
+    inc tmp0
+    lda tmp0
+    cmp #12
+    beq @sfout
+    jmp @sfrw
+@sfout:
+    pla
+    sta shC
+    sta MMC5_BANKC
+    pla
+    sta shA
+    sta MMC5_BANKA
+
+    rts
+@sfcall:
+    jmp (vecjmp)
+
+shd_bit: .byte 1, 2, 4, 8
+
 
 ; joypad -> the engine's input variables (called from fixed read_input stub)
 util_read_input:
