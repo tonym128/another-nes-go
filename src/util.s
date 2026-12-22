@@ -2086,14 +2086,17 @@ util_display_pace:
     bne @shownow
     lda drops
     cmp #MAX_DROPS
-    bcs @shownow
+    bcs @show_resync        ; MAX_DROPS safety valve: show anyway, resync
     lda up_state
     ora flip_pend
-    bne @drop
+    bne @drop               ; upload busy / flip pending: drop
     lda deadline
-    cmp nmi_count
-    bne @drop
-    beq @shownow
+    sec
+    sbc nmi_count           ; A = deadline - nmi_count (0 = on time)
+    beq @shownow            ; on time: show
+    cmp #$FE                ; $FE/$FF = 1-2 NTSC frames behind
+    bcs @show_resync        ; tolerate slight lateness: show, resync
+    jmp @dodrop             ; 3+ frames behind: drop without waiting
 @drop:
     lda pwait               ; wait up to PACE_WAIT NMIs for in-flight upload
     cmp #PACE_WAIT
@@ -2106,13 +2109,44 @@ util_display_pace:
     lda up_state
     ora flip_pend
     bne @drop
-    beq @shownow
+    beq @show_resync        ; waited NMI(s): resync deadline to nmi_count
 @dodrop:
     lda #0
     sta pwait
     inc drops
+    ; the front page keeps the dead frame's pending state; discard it so
+    ; before_write never materialises a frame that was never shown. Keep it
+    ; while another page still waits to copy from this one: that copy must
+    ; see the frame as it was drawn. (Page 0 is never deferred, so for it
+    ; this is a no-op.)
+    ldy #0
+@g:
+    cpy front
+    beq @skip
+    lda pkind,y
+    cmp #2
+    bne @skip
+    lda pfa,y
+    cmp front
+    bne @skip
+    jmp @keep              ; referenced: leave the pending state alone
+@skip:
+    iny
+    cpy #4
+    bcc @g
+    ldx front              ; unreferenced: drop the dead frame
+    lda #0
+    sta pkind,x
+    sta pend_lo,x
+    sta pend_hi,x
+    sta pscroll,x
+@keep:
     clc
     rts
+@show_resync:
+    lda nmi_count           ; show anyway, then resync: without this the
+    sta deadline            ; deadline stays behind and the next frames'
+    jmp @shownow            ; deadlines are late too -> burst of drops
 @shownow:
     lda #0
     sta drops
@@ -2235,12 +2269,10 @@ util_display_prep:
     rts
 
 util_shadow_filter:
-
     lda shA
     pha
     lda shC
     pha
-
     lda #ROM|(UPLOAD_BANK+3)
     sta shA
     sta MMC5_BANKA
@@ -2251,89 +2283,14 @@ util_shadow_filter:
     adc #4
     sta shC
     sta MMC5_BANKC
-    jsr $BA00
-    bcc @sfd
-    jmp @sfout
-@sfd:
-    lda #0
-    sta tmp3
-    sta tmp0                ; row 0..11
-@sfrw:
-    lsr a                   ; C = odd row
-    tax
-    lda up_chunks,x
-    bcc @sflo
-    lsr a
-    lsr a
-    lsr a
-    lsr a
-@sflo:
-    and #$0F
-    beq @sfnr
-    sta tmp1                ; 4-bit row mask
-    lda #$AE
-    clc
-    adc tmp0
-    sta vecjmp+1
-    lda #0
-    sta vecjmp
-    sta tmp2                ; ch 0..3
-@sfch:
-    ldx tmp2
-    lda tmp1
-    and shd_bit,x
-    beq @sfnc
-    txa
-    asl a
-    asl a
-    adc tmp2
-    sta shd_tx
-    tax
-    ldy #4
-    jsr @sfcall
-    bcc @sfcl0
-    inc tmp3
-    bcs @sfnc
-@sfcl0:
-    lda tmp0
-    lsr a
-    tax
-    ldy tmp2
-    lda shd_bit,y
-    eor #$FF
-    bcc @sfcl
-    asl a
-    asl a
-    asl a
-    asl a
-    ora #$0F
-@sfcl:
-    and up_chunks,x
-    sta up_chunks,x
-@sfnc:
-    inc tmp2
-    lda tmp2
-    cmp #4
-    bne @sfch
-@sfnr:
-    inc tmp0
-    lda tmp0
-    cmp #12
-    beq @sfout
-    jmp @sfrw
-@sfout:
+    jsr $BB00               ; shadow_filter body in upload3.bin
     pla
     sta shC
     sta MMC5_BANKC
     pla
     sta shA
     sta MMC5_BANKA
-
     rts
-@sfcall:
-    jmp (vecjmp)
-
-shd_bit: .byte 1, 2, 4, 8
 
 
 ; joypad -> the engine's input variables (called from fixed read_input stub)
@@ -3082,13 +3039,17 @@ util_draw_string:
 util_mark_dirty:
     lda dmax
     cmp dmin
-    bcc @none
+    bcs @mdo                ; dmax >= dmin: something is dirty
+    rts                     ; nothing dirty (kept short: @none is far away)
+@mdo:
     lsr a
     lsr a
     lsr a
     sta tmp3                ; rmax (0..11)
     lda sh6
-    jsr invalidate
+    beq @mp0                ; page 0: don't invalidate (see the row loop below)
+    jsr invalidate          ; pages copied from sh6 go stale ($FF)
+@mp0:
     ldx sh6
     lda page_off6,x
     sta tmp2                ; pdirty base for this page
@@ -3134,6 +3095,39 @@ util_mark_dirty:
     lda pdirty,x
     ora tmp5
     sta pdirty,x
+    ; Drawing onto page 0: mark these chunks in pdirty[q] of every page q (1..3)
+    ; that is still a copy of page 0 (pdsrc[q]==0) so their next copy from page
+    ; 0 stays incremental (only these chunks) instead of a full 48-chunk copy.
+    ; Kept as a tight inline loop (tmp0/tmp1 are dead throughout this function):
+    ; an out-of-line helper would have to live in the FIXED bank, which is full.
+    lda sh6
+    bne @mnoq
+    txa                     ; X = row byte offset (tmp2==0 since sh6==0)
+    clc
+    adc #6
+    sta tmp0                ; tmp0 = pdirty index for q=1
+    lda #1
+    sta tmp1                ; tmp1 = q
+@mcq:
+    lda tmp1
+    tax
+    lda pdsrc,x             ; pdsrc[q]
+    bne @mcn
+    lda tmp0
+    tax
+    lda pdirty,x
+    ora tmp5
+    sta pdirty,x
+@mcn:
+    inc tmp1
+    lda tmp0
+    clc
+    adc #6
+    sta tmp0
+    lda tmp1
+    cmp #4
+    bcc @mcq
+@mnoq:
     tya
     lsr a
     tax

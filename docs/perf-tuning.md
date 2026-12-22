@@ -109,3 +109,37 @@ Environment variable setting RAM byte `pace_off` (`$0724`) to `1` to bypass disp
 - **Counting real flips:**
   - Use `play.c`'s `frames` counter (`inc frames` happens on every `flip_pend` inside `nmi`).
   - `harness/upl.c` triggers on `up_state` transitioning `0 → 1`, which **double-counts** because `up_state` can briefly hit `0` inside the IRQ before `@more` restores it to `1`.
+
+---
+
+## Merge of `feat/perf-scene1`
+
+Merged `feat/perf-scene1` (`ab8e1b1`, `230199d`, `3c1538e`) onto `main` (`fc090e3` + `bc7b1d5`):
+
+- **Changes integrated:**
+  - Discard dead pending draw records on pace-drop (`ab8e1b1`).
+  - Preserve `pdsrc` on page-0 draws with incremental `pdirty[q]` marking (`230199d`).
+  - Tolerate 1–2 frame lateness and resync `deadline` in `util_display_pace` (`3c1538e`).
+- **Fixes during merge:**
+  - Resolved `src/defs.inc` conflict keeping `MAX_DROPS = 2` (outperformed `3` below).
+  - Fixed `util_display_pace` control flow: 3+ frames late now jumps straight to `@dodrop` instead of waiting inside `@pw`, and post-`@pw` completion now branches to `@show_resync` so `deadline` stays aligned with `nmi_count`.
+  - Moved `util_shadow_filter`'s 116-byte body from `UTIL` to `upload3.bin` (`$BB00`, right after `copy_full` at `$BA00`) to resolve a 92-byte `UTIL` bank overflow. Trailing free space after rebuild: `util.bin` **25 B**, `fixed.bin` **0 B**, `upload3.bin` **1,164 B**.
+
+### Scene 1 Benchmark (Part 16002, `DEMO3.JOY`, all exited to Part 16003, `JOY 370/1024`, 1420 VM ticks)
+
+| Configuration | Avg FPS | Flips | VM/s | Duration | Slow secs (≤4) | p50 / p99 / p100 (fr) | Drops (total / up / late) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Base (`3f25b4f`) | 5.42 | 640 | — | — | 42 | 9 / 76 / 107 | — |
+| `feat/perf-scene1` (`3c1538e`, no shadow, `PW=0`, `MD=3`) | 6.65 | 840 | 11.24 | 126 s | 27 | 8 / 44 / 79 | 581 (— / 177 late) |
+| Merged (`PW=0`, `MD=2`, + `shadow_diff`) | 6.65 | 857 | **11.02** | **128.83 s** | **25** | 8 / 42 / 79 | 439 (416 / 23) |
+| Merged (`PW=1`, `MD=3`, + `shadow_diff`) | 6.99 | 953 | 10.42 | 136.33 s | 27 | 7 / 42 / 79 | 796 (775 / 21) |
+| **Merged (`PW=1`, `MD=2`, + `shadow_diff`)** | **7.20** | **998** | 10.25 | 138.52 s | **25** | **7 / 40 / 79** | 744 (720 / 24) |
+
+Cycle breakdown on the merged default (`247.55M` total, `211.31M` active [85.4%], IRQ upload busy `19.1%` of NTSC frames):
+- Poly decode/zoom/scale_y **19.93%** (`23.35%` active)
+- VM bytecode **15.82%** (`18.53%` active)
+- Intentional frame pacing wait **14.59%**
+- Quad strip/edge_step/clip **13.79%** (`16.16%` active)
+- Span raster + rect + tpal **10.27%** (`12.03%` active)
+- IRQ CHR-RAM upload **6.65%** (`7.79%` active)
+- Page copy + scroll **5.94%** (`6.95%` active)
