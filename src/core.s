@@ -2572,6 +2572,18 @@ fill_polygon:
     lda tmp1
     sta bbh+1
 @box:
+.if CULL_W > 0
+    ; perf experiment: drop tiny polygons (bbw + bbh <= CULL_W in 320x200 units)
+    lda bbw+1
+    bne @nocull
+    lda bbw
+    clc
+    adc bbh
+    bcs @nocull
+    cmp #CULL_W+1
+    bcc @culled
+@nocull:
+.endif
     ; x1 = ptx - bbw/2, y1 = pty - bbh/2
     lda bbw+1
     lsr a
@@ -2594,6 +2606,7 @@ fill_polygon:
     lda px1+1
     sbc #>320
     bcc @x1ok
+@culled:
     rts
 @x1ok:
     clc

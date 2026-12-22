@@ -35,7 +35,7 @@ int main(int argc, char **argv) {
         if (!strncmp(argv[i], "shot:", 5)) shots[nshots++] = atoi(argv[i] + 5);
         else { inp_at[ninp] = atoi(argv[i]); inp_val[ninp++] = strtol(strchr(argv[i], ':') + 1, 0, 16); }
     }
-    agnes_t *nes = agnes_make();
+    agnes_t *nes = agnes_make(); int poff = getenv("PACEOFF") ? strtol(getenv("PACEOFF"),0,16) : 0;
     if (!agnes_load_ines_data(nes, rom, n)) { fprintf(stderr, "load failed\n"); return 1; }
     int buttons = 0, last_f = 0, last_v = 0;
     printf("second part flips vmframes\n");
@@ -44,7 +44,7 @@ int main(int argc, char **argv) {
         agnes_input_t in = { .a = buttons & 1, .b = buttons >> 1 & 1, .select = buttons >> 2 & 1,
             .start = buttons >> 3 & 1, .up = buttons >> 4 & 1, .down = buttons >> 5 & 1,
             .left = buttons >> 6 & 1, .right = buttons >> 7 & 1 };
-        agnes_set_input(nes, &in, NULL);
+        agnes_set_input(nes, &in, NULL); if (poff) nes->ram[poff] = 1;
         if (getenv("TRACE")) {
             int tpc = strtol(getenv("TRACE"), 0, 16); bool nf = false;
             while (!nf) {

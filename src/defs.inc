@@ -318,3 +318,5 @@ skip_map:  .res 16     ; per-part hold-Start skip target ($FF = not skippable)
 ; --- DPCM SFX ---
 dpcm_active:.res 1     ; non-zero while a 2A03 DPCM hero SFX is playing
 dpcm_ch:    .res 1     ; VM channel 0-3 that triggered the active DPCM SFX
+CULL_W = 0   ; perf experiment: drop polygons with bbw+bbh <= N (320x200 units); 0 = off
+
