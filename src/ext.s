@@ -161,6 +161,27 @@ bk_draw:
     bcc @d2
     stx dmax
 @d2:
+    ; tile columns it can touch, for copy_page
+    ldx bk_x
+    lda bk_x+1
+    beq @tl
+    ldx #0
+@tl:
+    lda x_tile,x
+    sta draw_tl
+    lda bk_x
+    clc
+    ldy #3
+    adc (pp),y
+    tax
+    lda bk_x+1
+    adc #0
+    bne @tr                 ; past the right edge: the last column stands
+    cpx #SCR_W
+    bcs @tr
+    lda x_tile,x
+    sta draw_tr
+@tr:
     lda #$FF
     sta bk_col
     lda #5

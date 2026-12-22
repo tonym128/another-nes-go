@@ -1743,12 +1743,16 @@ draw_lazy:
 exec_xrec:
     lda cur_plan            ; drawn in the colours of the palette asked for last
     jsr ensure_plan         ; (the one the page is about to be shown in)
-    lda xrec
-    beq @text
     lda xrec+1
     sta tmp0
     lda xrec+2
     sta tmp1
+    lda #0                  ; any tile column, unless a baked shape knows better
+    sta draw_tl
+    lda #TILES_W-1
+    sta draw_tr
+    lda xrec
+    beq @text
     lda xrec+3
     sta ptx
     lda xrec+4
@@ -1764,9 +1768,9 @@ exec_xrec:
     lda xrec
     jmp draw_at
 @text:
-    lda xrec+1
+    lda tmp0
     sta m1
-    lda xrec+2
+    lda tmp1
     sta m1+1
     lda xrec+3
     sta txt_x
@@ -1802,11 +1806,7 @@ exec_xrec:
     lda #>util_draw_string
     sta vecjmp+1
     jsr call_util
-    lda #<util_mark_dirty
-    sta vecjmp
-    lda #>util_mark_dirty
-    sta vecjmp+1
-    jmp call_util
+    jmp draw_mark
 
 ; A = page: draw its deferred fill or copy and its records, now
 materialize:
@@ -2223,6 +2223,7 @@ draw_at:
     lda #$FF
     sta color
     jsr draw_shape
+draw_mark:
     lda #ROM|UTIL_BANK      ; util_mark_dirty runs at $A000 (+UTIL_A)
     sta shA
     sta MMC5_BANKA
@@ -4003,6 +4004,9 @@ copy_page:
     bne @cp_m
     beq @go
 @full:
+    lda page_bit,x          ; whatever its extents say
+    ora ext_bad
+    sta ext_bad
     lda #$FF
     ldx #5
 @cf_m:
@@ -4052,6 +4056,11 @@ copy_page:
     sta sh8
     sta MMC5_BANK8
     jsr copy_rows
+    ldx tmp7                ; its extents count again
+    lda page_bit,x
+    eor #$FF
+    and ext_bad
+    sta ext_bad
     jsr map_code_banks
     jmp map_work
 @r:
@@ -4104,8 +4113,10 @@ copy_rows:
     sta MMC5_BANKA
     rts
 
-; A = row (0..11), tmp4 = 4-bit chunk mask (1..15)
+; A = row (0..11), tmp4 = 4-bit chunk mask (1..15): copy the marked chunks'
+; columns, no further than the row's extents, which start afresh
 copy_row_mask:
+    tay
     lsr a                   ; C = row & 1, A = row >> 1
     tax
     lda #$00
@@ -4117,6 +4128,23 @@ copy_row_mask:
     clc
     adc #>(UPLOAD_ORG+$0800)
     sta cjmp+1
+    lda ROW_MIN+$2000,y     ; (the page copied onto is at $8000)
+    sta tmp0
+    lda ROW_MAX+$2000,y
+    sta tmp1
+    lda #$FF
+    sta ROW_MIN+$2000,y
+    lda #0
+    sta ROW_MAX+$2000,y
+    ldx tmp7
+    lda ext_bad
+    and page_bit,x
+    beq @ext
+    lda #0
+    sta tmp0
+    lda #TILES_W-1
+    sta tmp1
+@ext:
     ldx tmp4
     lda cspan_1,x
     jsr @run
@@ -4129,13 +4157,27 @@ copy_row_mask:
     lsr a
     tax
     lda cspan_col,x
-    tax
+    sta tmp5                ; first column
     pla
     and #$03
     tay
     lda cspan_cnt,y
+    clc
+    adc tmp5                ; last column
+    cmp tmp1
+    bcc @c1
+    lda tmp1
+@c1:
+    ldx tmp5
+    cpx tmp0
+    bcs @c2
+    ldx tmp0
+@c2:
+    stx tmp5
+    sec
+    sbc tmp5
+    bcc @done               ; nothing between
     tay
-@go:
     jmp (cjmp)
 @done:
     rts
@@ -4183,6 +4225,7 @@ copy_page_scroll:
 .segment "RODATA"
 tile_row20: .byte 0, 20, 40, 60, 80, 100, 120, 140, 160, 180, 200, 220
 page_off6:  .byte 0, 6, 12, 18
+page_bit:   .byte 1, 2, 4, 8
 ; packed (start_chunk << 2) | (chunk_cnt - 1); cspan_2 == 0 means no second run
 cspan_col:  .byte 0, 5, 10, 15
 cspan_cnt:  .byte 4, 9, 14, 19

@@ -219,6 +219,11 @@ util_init:
     sta dmin
     sta hsrc                ; neither pattern table half holds a page yet
     sta hsrc+1
+    ldx #11                 ; no shadow is up to date
+@stale:
+    sta sh_stale,x
+    dex
+    bpl @stale
     lda #0
     sta dmax
     ; VM state
@@ -1960,29 +1965,53 @@ util_set_tile_banks:
     lda front
     sta sh6
     sta MMC5_BANK6
+    ldx #39                 ; six parts of the map at once
     lda shown_pt
-    eor #1
-    sta tmp0
-    ldx #59                 ; four quarters of the map at once
-@l:
-    lda TILEPAL,x
+    beq @one
+@zero:
+    lda TILEPAL+0,x
     and #$C0
-    ora tmp0
-    sta TILEPAL,x
-    lda TILEPAL+60,x
+    sta TILEPAL+0,x
+    lda TILEPAL+40,x
     and #$C0
-    ora tmp0
-    sta TILEPAL+60,x
+    sta TILEPAL+40,x
+    lda TILEPAL+80,x
+    and #$C0
+    sta TILEPAL+80,x
     lda TILEPAL+120,x
     and #$C0
-    ora tmp0
     sta TILEPAL+120,x
-    lda TILEPAL+180,x
+    lda TILEPAL+160,x
     and #$C0
-    ora tmp0
-    sta TILEPAL+180,x
+    sta TILEPAL+160,x
+    lda TILEPAL+200,x
+    and #$C0
+    sta TILEPAL+200,x
     dex
-    bpl @l
+    bpl @zero
+    jmp map_work
+@one:
+@o:
+    lda TILEPAL+0,x
+    ora #1
+    sta TILEPAL+0,x
+    lda TILEPAL+40,x
+    ora #1
+    sta TILEPAL+40,x
+    lda TILEPAL+80,x
+    ora #1
+    sta TILEPAL+80,x
+    lda TILEPAL+120,x
+    ora #1
+    sta TILEPAL+120,x
+    lda TILEPAL+160,x
+    ora #1
+    sta TILEPAL+160,x
+    lda TILEPAL+200,x
+    ora #1
+    sta TILEPAL+200,x
+    dex
+    bpl @o
     jmp map_work
 
 ; NES colours of palette pal_req -> pal_next (shown at the flip)
@@ -2247,9 +2276,30 @@ util_display_prep:
     sta up_next
     lda front
     sta up_page
-    lda dpcm_active
-    bne @sf_go
+    lda dpcm_active         ; $C000 is the sample's: send all, shadows go stale
+    beq @filter
+    lda shown_pt
+    eor #1
+    beq @st0
+    lda #6
+@st0:
+    tay
+    ldx #0
+@stl:
+    lda up_chunks,x
+    ora sh_stale,y
+    sta sh_stale,y
+    iny
+    inx
+    cpx #6
+    bne @stl
+    beq @sf_go
+@filter:
+    lda front               ; the page to send at $6000
+    sta sh6
+    sta MMC5_BANK6
     jsr util_shadow_filter
+    jsr map_work
     lda sub_pend
     ora tmp3
     bne @sf_go
@@ -2277,7 +2327,7 @@ util_shadow_filter:
     adc #4
     sta shC
     sta MMC5_BANKC
-    jsr $BB00               ; shadow_filter body in upload3.bin
+    jsr up3_filter
     pla
     sta shC
     sta MMC5_BANKC
@@ -3067,10 +3117,27 @@ util_mark_dirty:
     tay                     ; r (rmin..rmax)
 @mr:
     lda rchunk,y
-    beq @mnx
+    bne @mhit
+    cpy tmp3                ; (as @mnx, which is out of reach)
+    iny
+    bcc @mr
+    jmp @mend+UTIL_A
+@mhit:
     sta tmp5                ; 4-bit chunk mask (1..15)
     lda #0
     sta rchunk,y
+    lda sh6                 ; tile columns drawn on, for the next copy onto it
+    beq @mex
+    lda draw_tl
+    cmp ROW_MIN,y
+    bcs @mmx
+    sta ROW_MIN,y
+@mmx:
+    lda draw_tr
+    cmp ROW_MAX,y
+    bcc @mex
+    sta ROW_MAX,y
+@mex:
     tya
     lsr a                   ; C = y & 1, A = byte offset (0..5)
     tax
@@ -3107,6 +3174,8 @@ util_mark_dirty:
     tax
     lda pdsrc,x             ; pdsrc[q]
     bne @mcn
+    lda #$0E                ; (its extents aren't mapped: whole chunks then)
+    sta ext_bad
     lda tmp0
     tax
     lda pdirty,x
@@ -3141,7 +3210,9 @@ util_mark_dirty:
 @mnx:
     cpy tmp3
     iny
-    bcc @mr
+    bcs @mend
+    jmp @mr+UTIL_A          ; (this runs at $A000, see draw_at)
+@mend:
     lda #$FF
     sta dmin
     lda #0

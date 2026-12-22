@@ -3,4 +3,5 @@
 .include "defs.inc"
 .include "util.s"
 .include "ext.s"
+.include "up3.s"
 .include "core.s"
