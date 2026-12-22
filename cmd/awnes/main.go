@@ -62,6 +62,7 @@ type argParser struct {
 	report  string
 	strings string
 	hasStr  bool
+	bake    string
 }
 
 func (p *argParser) parse(args []string) error {
@@ -109,6 +110,12 @@ func (p *argParser) parse(args []string) error {
 			}
 			p.strings = v
 			p.hasStr = true
+		case a == "--bake" || strings.HasPrefix(a, "--bake="):
+			v, err := val()
+			if err != nil {
+				return err
+			}
+			p.bake = v
 		case strings.HasPrefix(a, "-"):
 			return fmt.Errorf("unrecognised argument %q", a)
 		default:
@@ -161,6 +168,19 @@ func cmdConvert(args []string) error {
 	if ap.hasStr {
 		cfg.StringsPath = ap.strings
 		cfg.Dir = ""
+	}
+
+	// --bake: how much drawing to do at conversion time
+	switch ap.bake {
+	case "", "all":
+	case "shapes":
+		cfg.BakeMerge = false
+	case "exact":
+		cfg.BakeExact = true
+	case "off":
+		cfg.Bake, cfg.BakeMerge = false, false
+	default:
+		return fmt.Errorf("--bake is all, shapes, exact or off, not %q", ap.bake)
 	}
 
 	// runtime: the embedded banks, or --runtime DIR

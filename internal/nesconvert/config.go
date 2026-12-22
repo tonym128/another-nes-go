@@ -23,6 +23,9 @@ type Config struct {
 	FirstPart      int
 	HasFirstPart   bool
 	ColourPlans    bool
+	Bake           bool // draw zoom-1 shapes from baked scanlines (internal/bake)
+	BakeMerge      bool // ... and merge runs of fixed-position draws
+	BakeExact      bool // ... but only shapes never drawn at a variable position
 	DPCMSFX        bool
 	ProfileSeconds float64
 	ProfileDemo3   bool
@@ -37,7 +40,7 @@ type Config struct {
 // used to resolve the relative strings path.
 func ParseConfig(raw []byte, dir string) (*Config, error) {
 	cfg := &Config{
-		Dir: dir, ProfileSeconds: 400, ColourPlans: true, ProfileDemo3: true, ProfileWalkers: true,
+		Dir: dir, ProfileSeconds: 400, ColourPlans: true, Bake: true, BakeMerge: true, ProfileDemo3: true, ProfileWalkers: true,
 		SkipParts: map[int]int{},
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))

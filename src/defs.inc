@@ -25,11 +25,12 @@ EXRAM        = $5C00   ; MMC5 ExRAM: extended attributes (palette << 6 | 4 KB CH
 MMC5_IRQST   = $5204
 
 ; ROM layout (8 KB banks): 0 util, 1-4 upload code, 5 directory,
-; 6..size-2 game data & DPCM banks (up to 121 banks = 1 MB MMC5 ROM), last bank fixed runtime.
+; 6 extension code, 7..size-2 game data & DPCM banks (up to 121 banks = 1 MB MMC5 ROM), last bank fixed runtime.
 ; MMC5_BANKC ($C000-$DFFF) is reserved exclusively for 2A03 DPCM sample playback.
 UTIL_BANK   = 0        ; util code, runs at $8000
 UPLOAD_BANK = 1        ; 4 banks of generated upload code, run at $A000
 DIR_BANK    = 5        ; directory written by the converter, read at $A000
+EXT_BANK    = 6        ; baked-shape renderer, runs at $8000 (ext.s)
 ROM         = $80      ; MMC5 bank register: ROM, not RAM
 UTIL_A      = $2000    ; util bank data seen at $A000 (rasteriser maps it there)
 
@@ -253,6 +254,21 @@ pscroll:   .res 4      ; deferred vertical scroll (signed NES lines) per page (0
 shd_tx:    .res 1
 shd_init:  .res 1
 pwait:     .res 1
+; baked shapes (ext.s) share bytes only the polygon decoder uses
+bk_x       = bbw           ; left edge of the shape, signed NES pixels
+bk_y       = bbh           ; top line, signed
+bk_len     = px1           ; bytes to the next segment
+bk_dy      = px1+1         ; data offset of the next line
+bk_flag    = py1
+bk_clip    = py1+1         ; bit 7 clip x, bit 6 clip lines
+bk_col     = nv
+bk_vl      = qi            ; line loop (qi, qj)
+bk_vr      = yrow          ; rectangle loop
+bk_cc      = hh            ; dirty chunks of this tile row so far
+bk_keep    = hh+1          ; ... that the next row starts with (rectangles)
+bk_pm      = xl            ; 0 solid, 1 blend, $80 copy
+bk_t       = xl+1
+bk_mid     = xl+2          ; whole bytes between a span's edges
 .segment "BSS"
 var_lo:    .res 256    ; $0200
 var_hi:    .res 256    ; $0300

@@ -2175,18 +2175,7 @@ draw_at:
     sta shA
     sta MMC5_BANKA
     jsr util_mark_dirty+UTIL_A
-    lda sh8                 ; a copy-from-page-0 fill may have left RAM at $8000
-    and #$80
-    bne @a
     jmp map_code_banks
-@a:
-    lda code_cur
-    clc
-    adc #1
-    ora #ROM
-    sta shA
-    sta MMC5_BANKA
-    rts
 
 ; polygon pointer = segment pseg + offset tmp0/tmp1 (mapped at $A000-$BFFF)
 seek_poly:
@@ -2365,6 +2354,13 @@ draw_shape:
     and #$3F
     cmp #2
     beq @h
+    lsr a                   ; 1: a link to a baked shape
+    bne @bad
+    lda #ROM|EXT_BANK       ; (draw_at maps the code banks again)
+    sta sh8
+    sta MMC5_BANK8
+    jmp bk_draw
+@bad:
     rts
 @h:
     ; origin = point - (bx, by) * zoom

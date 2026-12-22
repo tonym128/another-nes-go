@@ -99,6 +99,9 @@ func Run(o Options, log func(string, ...any)) error {
 	if err := genTables(gen, winRow); err != nil {
 		return err
 	}
+	if err := genExtTables(gen); err != nil {
+		return err
+	}
 	if err := genSkip(gen, winRow); err != nil {
 		return err
 	}
@@ -129,13 +132,16 @@ func Run(o Options, log func(string, ...any)) error {
 	if err != nil {
 		return err
 	}
-	if len(data) != 0x4000 {
-		return fmt.Errorf("runtime.bin is %d bytes, want 16384", len(data))
+	if len(data) != 0x6000 {
+		return fmt.Errorf("runtime.bin is %d bytes, want 24576", len(data))
 	}
 	if err := os.WriteFile(filepath.Join(out, "util.bin"), data[:0x2000], 0o644); err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(out, "fixed.bin"), data[0x2000:], 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(out, "ext.bin"), data[0x2000:0x4000], 0o644); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(out, "fixed.bin"), data[0x4000:], 0o644); err != nil {
 		return err
 	}
 	log("runtime ok")
@@ -290,6 +296,65 @@ func genTables(gen string, winRow int) error {
 		font.WriteString("    .byte " + strings.Join(parts, ", ") + "  ; " + pyReprChar(byte(c)) + "\n")
 	}
 	return writeFile(filepath.Join(gen, "font.inc"), font.String())
+}
+
+// genExtTables writes the baked-shape renderer's own tables (ext.s), by pixel
+// column, by screen line and by dither pair.
+func genExtTables(gen string) error {
+	col := func(f func(x int) int) []int {
+		v := make([]int, scrW)
+		for x := range v {
+			v[x] = f(x)
+		}
+		return v
+	}
+	line := func(f func(y int) int) []int {
+		v := make([]int, scrH)
+		for y := range v {
+			v[y] = f(y)
+		}
+		return v
+	}
+	rowAddr := func(y int) int { return 0x6000 + (y/8)*320 + (y%8)*40 }
+	// a checkerboard of colour a (even pixels of even lines) and b
+	dither := func(plane, even, odd int) []int {
+		v := make([]int, 16)
+		for i := range v {
+			if i>>2>>plane&1 != 0 {
+				v[i] |= even
+			}
+			if i&3>>plane&1 != 0 {
+				v[i] |= odd
+			}
+		}
+		return v
+	}
+	var b strings.Builder
+	b.WriteString(emit("x_tile", col(func(x int) int { return x / 8 })))
+	b.WriteString(emit("x_tile20", col(func(x int) int { return x/8 + tilesW })))
+	b.WriteString(emit("x_lm", col(func(x int) int { return 0xFF >> (x & 7) })))
+	b.WriteString(emit("x_rm", col(func(x int) int { return (0xFF00 >> ((x & 7) + 1)) & 0xFF })))
+	b.WriteString(emit("x_clo", col(func(x int) int { return (0x0F << (x / 40)) & 0x0F })))
+	b.WriteString(emit("x_chi", col(func(x int) int { return (1 << (x/40 + 1)) - 1 })))
+	b.WriteString(emit("x_rlo", line(func(y int) int { return rowAddr(y) & 0xFF })))
+	b.WriteString(emit("x_rhi", line(func(y int) int { return rowAddr(y) >> 8 })))
+	b.WriteString(emit("x_row", line(func(y int) int { return y / 8 })))
+	b.WriteString(emit("x_r20", line(func(y int) int { return y / 8 * tilesW })))
+	b.WriteString(emit("x_ev", line(func(y int) int {
+		v := 0
+		if y&3 == 2 {
+			v |= 0x80
+		}
+		if y&7 == 7 {
+			v |= 0x40
+		}
+		return v
+	})))
+	b.WriteString(emit("x_e0", dither(0, 0xAA, 0x55)))
+	b.WriteString(emit("x_e1", dither(1, 0xAA, 0x55)))
+	b.WriteString(emit("x_o0", dither(0, 0x55, 0xAA)))
+	b.WriteString(emit("x_o1", dither(1, 0x55, 0xAA)))
+	return writeFile(filepath.Join(gen, "xtables.inc"), b.String())
 }
 
 func ints2lo(xs []int) []int {

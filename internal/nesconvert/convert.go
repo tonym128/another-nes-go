@@ -440,7 +440,7 @@ func Convert(dataDir, outPath string, cfg *Config, rt nesruntime.Runtime,
 				dpcmSamples = append(dpcmSamples, smp)
 			}
 		}
-		startBank := max(rom.Next, awbase.DirBank+1)
+		startBank := max(rom.Next, awbase.FirstData)
 		maxDPCMBanks := 128 - (startBank + 1) // reserve fixed bank
 		if maxDPCMBanks > 0 && len(dpcmSamples) > 0 {
 			var skipped int
@@ -465,6 +465,11 @@ func Convert(dataDir, outPath string, cfg *Config, rt nesruntime.Runtime,
 				log("    0x%02X %-30s bank=%2d off=$%04X len=%4d B rate=$%02X (%.0f Hz) flags=$%02X",
 					e.Res, e.Name, e.Bank, 0xC000+int(e.Addr64)*64, e.Bytes, e.Rate, sfx.DMCRateHz(e.Rate), e.Flags)
 			}
+		}
+	}
+	if cfg.Bake {
+		if err := bakeShapes(rom, data, presentSet, cfg.BakeMerge, cfg.BakeExact, log); err != nil {
+			return nil, err
 		}
 	}
 	dpcmAddr, err := dput(sfx.BuildDPCMTable(dpcmEntries))
@@ -513,10 +518,11 @@ func Convert(dataDir, outPath string, cfg *Config, rt nesruntime.Runtime,
 	rom.Banks[awbase.DirBank] = directory
 
 	rom.Banks[awbase.UtilBank] = rt.Util
+	rom.Banks[awbase.ExtBank] = rt.Ext
 	for k := 0; k < 4; k++ {
 		rom.Banks[awbase.UploadBank+k] = rt.Uploads[k]
 	}
-	usedB := max(rom.Next, awbase.DirBank+1) + 1 // + the fixed bank
+	usedB := max(rom.Next, awbase.FirstData) + 1 // + the fixed bank
 	size := 32
 	for size < usedB {
 		size *= 2
