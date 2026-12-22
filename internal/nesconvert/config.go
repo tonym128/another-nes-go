@@ -40,7 +40,7 @@ type Config struct {
 // used to resolve the relative strings path.
 func ParseConfig(raw []byte, dir string) (*Config, error) {
 	cfg := &Config{
-		Dir: dir, ProfileSeconds: 400, ColourPlans: true, Bake: true, BakeMerge: true, ProfileDemo3: true, ProfileWalkers: true,
+		Dir: dir, ProfileSeconds: 400, ColourPlans: true, ProfileDemo3: true, ProfileWalkers: true,
 		SkipParts: map[int]int{},
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))

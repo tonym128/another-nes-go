@@ -170,18 +170,20 @@ func cmdConvert(args []string) error {
 		cfg.Dir = ""
 	}
 
-	// --bake: how much drawing to do at conversion time
+	// --bake: how much drawing to do at conversion time (docs/perf-baked-shapes.md)
 	switch ap.bake {
-	case "", "all":
+	case "", "off":
+		cfg.Bake, cfg.BakeMerge, cfg.BakeExact = false, false, false
+	case "all":
+		cfg.Bake, cfg.BakeMerge = true, true
 	case "shapes":
-		cfg.BakeMerge = false
+		cfg.Bake = true
 	case "exact":
-		cfg.BakeExact = true
-	case "off":
-		cfg.Bake, cfg.BakeMerge = false, false
+		cfg.Bake, cfg.BakeMerge, cfg.BakeExact = true, true, true
 	default:
-		return fmt.Errorf("--bake is all, shapes, exact or off, not %q", ap.bake)
+		return fmt.Errorf("--bake is off (the default), exact, shapes or all, not %q", ap.bake)
 	}
+
 
 	// runtime: the embedded banks, or --runtime DIR
 	var rt nesruntime.Runtime
