@@ -58,7 +58,8 @@
         <a href="#problems">5. Problems Encountered &amp; Solved</a>
         <a href="#focus">6. Areas We Focused On</a>
         <a href="#feature-hunt">7. Feature Hunt: DPCM, Fast Raster &amp; Walkers</a>
-        <a href="#improvements">8. Where We Can Still Improve</a>
+        <a href="#pacing-shadow">8. Pacing, Shadow Diffing &amp; Bank Fitting</a>
+        <a href="#improvements">9. Where We Can Still Improve</a>
       </aside>
 
       <!-- Main Blog Content -->
@@ -571,9 +572,119 @@
           </figure>
         </section>
 
-        <!-- 8. WHAT WE CAN STILL IMPROVE -->
+        <!-- 8. PACING, SHADOW DIFFING & BANK FITTING -->
+        <section id="pacing-shadow">
+          <h2>8. Pacing, Shadow Diffing &amp; Bank Fitting</h2>
+          <p>
+            After shipping DPCM audio, 5-tile dirty chunks, and late-game colour profiling, we profiled the 6502 to
+            find where the remaining idle time went. On the pre-shadow ROM, <code>util_display_pace</code> showed up as
+            ~38&ndash;40% of total CPU cycles—mostly waiting in its <code>@early</code> deadline loop rather than inside
+            <code>op_display</code>'s upload wait. Meanwhile, diagnostics revealed that <strong>68% of marked 5-tile
+            chunks in gameplay</strong> (<code>DEMO3.JOY</code>) and <strong>74% in the intro</strong> were already
+            byte-for-byte identical to the hidden pattern table.
+          </p>
+
+          <h3>8.1 What We Built &amp; Rejected</h3>
+          <ul>
+            <li><strong>Rejected tiny-polygon culling (<code>CULL_W</code>):</strong> Dropping polygons with
+              <code>bbw + bbh &le; 60</code> only shaved ~0.05% off total CPU cycles and barely moved dirty chunks
+              (<code>19.9 &rarr; 18.4</code>). Left off (<code>CULL_W = 0</code>).</li>
+            <li><strong>PRG-RAM shadow chunk diffing (<code>fc090e3</code>):</strong> Upgraded NES 2.0 header byte 10
+              (<code>0x09 &rarr; 0x0A</code>) for 64 KB PRG-RAM so banks 4 &amp; 5 mirror the two pattern tables.
+              Before starting an IRQ upload (whenever <code>dpcm_active == 0</code>), <code>util_shadow_filter</code>
+              compares each marked 5-tile chunk and skips unchanged ones—cutting real gameplay uploads from
+              <strong>26.0 &rarr; 9.7 chunks/flip</strong> (<code>1.93 &rarr; 0.72</code> IRQ passes).</li>
+            <li><strong>Dead-frame discard &amp; incremental <code>pdsrc</code> (<code>ab8e1b1</code>,
+              <code>230199d</code>):</strong> Dropping a frame now clears its unreferenced pending draw records so
+              <code>before_write</code> never materialises it later (<code>5.42 &rarr; 5.62</code> FPS). Drawing onto
+              page 0 now ORs the dirty mask into <code>pdirty[q]</code> of pages copied from page 0 instead of
+              invalidating them, cutting full 48-chunk copies by <strong>&minus;62%</strong> (<code>206 &rarr; 79</code>;
+              <code>5.62 &rarr; 6.04</code> FPS).</li>
+            <li><strong>Lateness tolerance, <code>PACE_WAIT = 1</code> &amp; <code>MAX_DROPS = 2</code>
+              (<code>3c1538e</code>, <code>660e0fe</code>):</strong> Tolerating 1&ndash;2 NTSC frames of lateness with
+              <code>deadline = nmi_count</code> resync prevents cascading drop bursts. Merging
+              <code>feat/perf-scene1</code> with <code>PACE_WAIT = 1</code> surfaced two fixes: frames 3+ late now jump
+              straight to <code>@dodrop</code> instead of waiting inside <code>@pw</code>, and post-wait shows jump to
+              <code>@show_resync</code> so the deadline stays aligned.</li>
+            <li><strong>Moving <code>util_shadow_filter</code> to <code>upload3.bin</code>:</strong> Combining both
+              branches overflowed the 8 KB <code>UTIL</code> bank by 92 bytes. Moving the 116-byte filter body to
+              <code>$BB00</code> in <code>upload3.bin</code> (right after <code>copy_full</code> at <code>$BA00</code>)
+              left <strong>25 B free</strong> in <code>util.bin</code>, <strong>0 B</strong> in <code>fixed.bin</code>,
+              and <strong>1,164 B free</strong> in <code>upload3.bin</code>.</li>
+          </ul>
+
+          <h3>8.2 Scene 1 Benchmark (Part 16002, <code>DEMO3.JOY</code>)</h3>
+          <p>
+            Every configuration below ran to the exact same exit anchor (<code>Part 16003</code>,
+            <code>JOY 370/1024</code>, <code>1420</code> VM ticks):
+          </p>
+          <table>
+            <thead>
+              <tr>
+                <th>Configuration</th>
+                <th>Avg FPS</th>
+                <th>Flips</th>
+                <th>VM/s</th>
+                <th>Slow secs (&le;4)</th>
+                <th>p50 / p99 / p100 (fr)</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Base (<code>3f25b4f</code>)</td>
+                <td>5.42</td>
+                <td>640</td>
+                <td>&mdash;</td>
+                <td>42</td>
+                <td>9 / 76 / 107</td>
+              </tr>
+              <tr>
+                <td><code>feat/perf-scene1</code> (<code>3c1538e</code>, no shadow, <code>MD=3</code>)</td>
+                <td>6.65</td>
+                <td>840</td>
+                <td>11.24</td>
+                <td>27</td>
+                <td>8 / 44 / 79</td>
+              </tr>
+              <tr>
+                <td>Merged (<code>PW=0</code>, <code>MD=2</code>, + shadow)</td>
+                <td>6.65</td>
+                <td>857</td>
+                <td><strong>11.02</strong></td>
+                <td><strong>25</strong></td>
+                <td>8 / 42 / 79</td>
+              </tr>
+              <tr>
+                <td>Merged (<code>PW=1</code>, <code>MD=3</code>, + shadow)</td>
+                <td>6.99</td>
+                <td>953</td>
+                <td>10.42</td>
+                <td>27</td>
+                <td>7 / 42 / 79</td>
+              </tr>
+              <tr>
+                <td><strong>Merged (<code>PW=1</code>, <code>MD=2</code>, + shadow &mdash; default)</strong></td>
+                <td><strong>7.20 (+32.8%)</strong></td>
+                <td><strong>998</strong></td>
+                <td>10.25</td>
+                <td><strong>25</strong></td>
+                <td><strong>7 / 40 / 79</strong></td>
+              </tr>
+            </tbody>
+          </table>
+          <p>
+            On the merged default (<code>247.55M</code> cycles, <strong>85.4%</strong> active CPU, IRQ upload busy
+            <strong>19.1%</strong> of NTSC frames), intentional pacing wait is down to <strong>14.59%</strong>.
+            The dominant remaining costs are all CPU-side: polygon decode/zoom (<strong>19.93%</strong>), VM bytecode
+            (<strong>15.82%</strong>), quad strip/clip (<strong>13.79%</strong>), span rasterising
+            (<strong>10.27%</strong>), IRQ upload (<strong>6.65%</strong>), and page copy/scroll
+            (<strong>5.94%</strong>).
+          </p>
+        </section>
+
+        <!-- 9. WHAT WE CAN STILL IMPROVE -->
         <section id="improvements">
-          <h2>8. Areas We Could Still Improve</h2>
+          <h2>9. Areas We Could Still Improve</h2>
           <p>
             With 2A03 DPCM hero SFX, 5-tile dirty-chunk fast rasterisation, and deep late-game Oklab colour profiling
             now shipped, three ambitious frontiers remain open:
