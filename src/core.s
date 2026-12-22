@@ -124,6 +124,8 @@ nmi:
     sta MMC5_BANK6
     lda oam_cur
 @dma:
+    ldx #0                  ; IRQ turns rendering off mid-frame, leaving OAMADDR non-zero
+    stx $2003               ; reset OAMADDR=0 before OAM DMA (required on real 2C02 / Mesen 2)
     sta $4014
     lda sh6
     sta MMC5_BANK6
