@@ -686,6 +686,34 @@ td code {
 }
 .perf-fill.before { background: var(--text-muted); }
 
+/* Explainer figures */
+.explainer-fig {
+  margin: 22px 0 28px;
+  padding: 12px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.explainer-fig a {
+  display: block;
+}
+.explainer-fig img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+}
+.explainer-fig figcaption {
+  margin-top: 10px;
+  font-size: 0.88rem;
+  color: var(--text-dim);
+  line-height: 1.5;
+}
+.explainer-fig figcaption strong {
+  color: var(--text);
+}
+
 /* Footer */
 .site-footer {
   border-top: 1px solid var(--border);

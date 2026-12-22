@@ -22,6 +22,7 @@
         <a href="blog.html" class="nav-screen active">Engineering Blog</a>
         <a href="#stages">Build Stages</a>
         <a href="#optimisations">Optimisations</a>
+        <a href="#feature-hunt">Feature Hunt</a>
         <a href="#problems">Problems Solved</a>
         <a href="#improvements">What's Next</a>
       </nav>
@@ -35,8 +36,9 @@
         <h1 style="max-width: 24ch;">Building <span class="accent">Another World</span> for a 1.79 MHz 6502 — Step by Step</h1>
         <p class="hero-lead" style="margin-bottom: 18px;">
           From a bare 6502 bytecode interpreter to a full 1 MB MMC5 cartridge with Oklab per-scene colour plans,
-          deferred real-time rendering, 81 synthesised sound effects, and a byte-identical static Go toolchain.
-          Here is how each stage came together, what broke along the way, and what we can still make better.
+          deferred real-time rendering, 28 sampled 2A03 DPCM hero sound effects alongside 81 synth patches,
+          5-tile dirty chunk uploads, late-game scripted room walkers, and a zero-dependency static Go toolchain.
+          Here is how each stage came together, what broke along the way, and what comes next.
         </p>
         <div class="cta-row" style="margin-bottom: 0;">
           <a class="btn btn-secondary" href="index.html">&larr; Back to Overview &amp; Downloads</a>
@@ -55,7 +57,8 @@
         <a href="#optimisations">4. Performance &amp; Optimisations</a>
         <a href="#problems">5. Problems Encountered &amp; Solved</a>
         <a href="#focus">6. Areas We Focused On</a>
-        <a href="#improvements">7. Where We Can Still Improve</a>
+        <a href="#feature-hunt">7. Feature Hunt: DPCM, Fast Raster &amp; Walkers</a>
+        <a href="#improvements">8. Where We Can Still Improve</a>
       </aside>
 
       <!-- Main Blog Content -->
@@ -185,6 +188,24 @@
                 unpacking for <code>OOTWDEMO.EXE</code>) and <code>fetch-full</code> (auto-detecting Steam across
                 Linux/macOS/Windows) to extract <code>config/strings.json</code> cleanly from user-owned executables,
                 embedded the 6502 runtime and default configs, and fixed a subtle sprite OAM byte-order bug.
+              </p>
+            </div>
+
+            <div class="stage">
+              <div class="stage-head">
+                <span class="stage-num">Stage 7 &bull; Parallel Feature Hunt</span>
+                <span class="tag tag-amber">DPCM &bull; 5-Tile Chunks &bull; Walkers</span>
+              </div>
+              <h3>2A03 DPCM Hero Audio, Faster 6502 Rasteriser &amp; Late-Game Colour Walkers</h3>
+              <p>
+                Developed and merged three major subsystems in parallel git worktrees: (1) dedicated MMC5
+                <code>$C000&ndash;$DFFF</code> exclusively to 2A03 DMC DMA and packed <strong>28 iconic hero SFX</strong>
+                into 7 of the 33 free banks (102/128 banks used); (2) added vertical-edge, rectangle, and on-screen
+                trapezoid fast paths, zero-loop 1&ndash;2 tile solid spans, and <strong>5-tile dirty chunk</strong>
+                chained uploads (up to <strong>1.98&times;</strong> uncapped / <strong>+40%</strong> paced intro speedup
+                with 0 pixel diff); and (3) built deterministic scripted room walkers for Parts 16003&ndash;16007 that
+                raised live colour-plan coverage from <strong>39.5% to 93.8%</strong> (96.2% of reachable palettes) and
+                slashed Oklab &Delta;E by up to <strong>&minus;81.8%</strong> on late-game scenes.
               </p>
             </div>
           </div>
@@ -379,6 +400,18 @@
               and FCEUX configure MMC5 memory correctly — and uncovered an upstream CHR-RAM bug in <code>ares v148</code>.
             </p>
           </div>
+
+          <div class="problem-card">
+            <div class="p-title"><span class="pill-bug">BUG</span> 6502 <code>N</code>-Flag Clobber &amp; 1-Byte Chunk-Span Typo Caught by Verification <span class="pill-fix">SOLVED</span></div>
+            <p>
+              During the Stage 7 feature hunt, live emulation caught two razor-thin 6502 bugs before merge: in the DPCM
+              rate shifter, <code>cpx #24; bcc</code> left the negative flag set so mid-range frequencies clamped to DMC
+              rate <code>$00</code> (fixed with an explicit <code>ora #0</code> before <code>bpl</code>); and in the
+              5-tile dirty-chunk table, a single-byte typo (<code>$05 &rarr; $01</code> in <code>cspan_1[11]</code>)
+              caused a 5-pixel difference at <code>DEMO3.JOY</code> VM frame 1100 — caught immediately by our automated
+              12-checkpoint pixel-diff verifier, bringing every checkpoint back to <strong>0 differing pixels</strong>.
+            </p>
+          </div>
         </section>
 
         <!-- 6. AREAS FOCUSED ON -->
@@ -404,25 +437,148 @@
           </div>
         </section>
 
-        <!-- 7. WHAT WE CAN STILL IMPROVE -->
-        <section id="improvements">
-          <h2>7. Areas We Could Still Improve</h2>
+        <!-- 7. FEATURE HUNT DEEP DIVE -->
+        <section id="feature-hunt">
+          <h2>7. Feature Hunt: DPCM Audio, Faster 6502 Rasterisation &amp; Late-Game Walkers</h2>
           <p>
-            The full 1991 game is already playable end-to-end on MMC5, but there are exciting technical frontiers left
-            to explore:
+            With the standalone Go release stable, we targeted the three highest-impact frontiers from our own
+            roadmap — building each in an isolated git worktree in parallel, verifying them independently against
+            the cycle-accurate <code>agnes</code> harness, and merging them into a unified 6502 runtime and Go
+            converter.
+          </p>
+
+          <h3>7.1 2A03 DPCM Sample Support for 28 Iconic Hero Sound Effects</h3>
+          <p>
+            The 1 MB full-game ROM previously used 95 of 128 MMC5 8 KB PRG banks, leaving <strong>33 free banks
+            (264 KB)</strong> unused. Yet playing 2A03 DMC samples (<code>$4010&ndash;$4015</code>) on an MMC5 game
+            carries a strict hardware rule: the 2A03 DMC DMA engine fetches bytes <em>only</em> from
+            <code>$C000&ndash;$FFFF</code>, and any bank switch at <code>$C000&ndash;$DFFF</code> during playback
+            corrupts active audio into static.
+          </p>
+          <p>
+            We solved this at the architecture level by relocating <code>DIR_BANK</code>, palette blocks, polygon
+            reads, music modules, bitmaps, and all four CHR-RAM upload banks from <code>$C000&ndash;$DFFF</code> to
+            <strong><code>$A000&ndash;$BFFF</code> (<code>MMC5_BANKA</code>)</strong> — leaving
+            <strong><code>$C000&ndash;$DFFF</code> (<code>MMC5_BANKC</code>) 100% exclusively dedicated to 2A03 DPCM
+            banks</strong>, never touched by NMI or IRQ! We also added a bounded DMC-safe joypad double-read in NMI to
+            prevent the classic RP2A03G DMA controller bit-deletion glitch on real consoles.
+          </p>
+          <p>
+            On the converter side, <code>internal/sfx/dpcm.go</code> resamples and delta-modulates <strong>28 iconic
+            hero sound effects</strong> (27 unique waveforms, <strong>51,852 bytes</strong> packed 64-byte-aligned into
+            <strong>7 banks</strong>, bringing the full ROM to <strong>102 of 128 banks</strong> with 26 banks /
+            208 KB still free) — including alien voices (<em>"A-LES-TA!"</em>, <em>"NO!"</em>, <em>"MOO-CHA-NA!"</em>,
+            <em>"MAI-TU-BA!"</em>) and Lester's death scream in pure DPCM mode (<code>$80</code>), plus the Ferrari
+            rev, thunderclap, Black Beast roar, laser/plasma blasts, shattering glass, and tank cannon layered
+            (<code>$40</code>) alongside the pulse/triangle/noise sequencer. Extending <code>harness/record_intro.c</code>
+            with exact NTSC 2A03 DMC emulation and nonlinear TND mixing verified <strong>82 live DMC triggers</strong>
+            and <strong>40,854 sample bytes fetched</strong> across the 158.6-second intro with zero glitches, while
+            keeping the 1991 shareware demo ROM at 256 KB (<code>dpcm_sfx: false</code>).
+          </p>
+
+          <figure class="explainer-fig">
+            <a href="media/explainer-dpcm-sfx.png" target="_blank" rel="noopener">
+              <img src="media/explainer-dpcm-sfx.png" alt="2A03 DPCM sample architecture, 1 MB MMC5 bank budget, and real Amiga PCM vs NES 1-bit DPCM waveform comparisons for Ferrari Rev, Thunderclap, and MAI-TU-BA!" loading="lazy">
+            </a>
+            <figcaption>
+              <strong>Explainer 1 &mdash; 2A03 DPCM Hero SFX:</strong> Dedicated MMC5 <code>$C000&ndash;$DFFF</code>
+              DMA bank window, 128-bank cartridge budget (102 used, 26 free), and real encoded waveform overlays
+              comparing original 1991 Amiga 8-bit PCM against reconstructed NES 1-bit DPCM DAC output.
+            </figcaption>
+          </figure>
+
+          <h3>7.2 Even Faster 6502 Polygon Rasterisation &amp; 5-Tile Dirty Chunks</h3>
+          <p>
+            Profiling real polygon streams across Parts 16002&ndash;16004 revealed three striking geometric
+            regularities: <strong>31&ndash;37% of polygon edges are perfectly vertical (<code>dx == 0</code>)</strong>,
+            <strong>100% of solid spans are non-dithered</strong> (<code>$00/$FF</code> plane bytes), and
+            <strong>90.8% of all spans are just 1&ndash;2 tiles wide</strong> (66.4% 1-tile, 24.4% 2-tile). We turned
+            all three into dedicated 6502 fast paths:
           </p>
           <ul>
-            <li><strong>DPCM Sample Support for Iconic Sound Effects:</strong> The 1 MB full-game ROM uses 95 of 128
-              banks — leaving <strong>33 free 8 KB banks (264 KB)</strong>! Select hero sound effects (explosions,
-              alien shouts, laser charge) could optionally use the 2A03 DMC channel (<code>$4010&ndash;$4015</code>)
-              alongside the sculpted pulse/triangle/noise sequencer.</li>
-            <li><strong>Even Faster 6502 Polygon Rasterisation:</strong> Adding a convex-quad / horizontal-trapezoid
-              fast path, unrolling common narrow spans, and tracking dirty tiles at finer granularity than full tile rows
-              could push heavy combat rooms from ~5&ndash;8 fps into double digits.</li>
-            <li><strong>Deep Gameplay Colour Profiling for Parts 16003&ndash;16007:</strong> Part 16002 benefits hugely
-              from <code>DEMO3.JOY</code> profiling every gameplay screen; adding lightweight scripted room walkers or
-              recorded input paths for the prison, caves, city, arena, and palace would give every late-game screen the
-              same hand-tailored Oklab colour plans.</li>
+            <li><strong>Vertical-Edge, Rectangle &amp; On-Screen Trapezoid Fast Paths:</strong> <code>edge_step</code>
+              exits immediately on <code>dx == 0</code> (skipping MMC5 multiply); <code>slice_rect</code> clips
+              axis-aligned rectangles once and steps <code>p0 += 40</code> per line; and <code>check_onscr</code> checks
+              top/bottom slice endpoints via <code>$5205/$5206</code> so fully on-screen trapezoids bypass 16-bit signed
+              swaps, clipping, and high-byte stepping on every scanline.</li>
+            <li><strong>Unrolled Solid Narrow Spans:</strong> <code>span_solid_fast</code> replaces the generic
+              <code>eor/and/eor</code> bitmask blend with direct <code>and</code>/<code>ora</code>/<code>sta</code>,
+              eliminating <code>p1</code> pointer setup on 1-tile spans (indexing plane 1 at <code>Y = tx1 + 20</code>)
+              and running zero-loop writes on 2-tile spans, while hoisting <code>dmin/dmax</code> out of the per-line
+              inner loop.</li>
+            <li><strong>5-Tile Dirty Chunk Tracking &amp; Chained IRQ Uploads:</strong> Instead of marking whole
+              20-tile rows (320 bytes) dirty for a tiny sprite or laser bolt, each row is split into <strong>four 5-tile
+              (80-byte) chunks</strong> packed 2 rows per byte (48 chunks total). Inside the exact same three upload
+              banks (<code>$200</code> stride per chunk, zero extra ROM banks!), contiguous dirty chunks chain via
+              <code>DEX; BEQ +3; JMP next</code> (7 cycles overhead) using PPU <code>$2007</code> auto-increment, while
+              <code>copy_row_0..11</code> moved into <code>upload3.bin</code> to copy only dirty chunk spans — freeing
+              fixed-bank space while cutting typical localised upload traffic by <strong>65&ndash;75%</strong>.</li>
+          </ul>
+          <p>
+            The combined runtime stays <strong>pixel-identical (0 differing pixels across 12/12 checkpoints)</strong>,
+            finishes every IRQ by scanline 236&ndash;237 (4&ndash;5 lines of margin before NMI), and delivers
+            <strong>1.98&times;</strong> uncapped intro speed (<code>10.85 &rarr; 21.50 fps</code>),
+            <strong>+23.4%</strong> uncapped Part 16003 combat speed (<code>3.85 &rarr; 4.75 fps</code>),
+            <strong>+40.1%</strong> paced first-12s intro FPS (<code>5.83 &rarr; 8.17 fps</code>), and
+            <strong>+7.0%</strong> across the full 140-second <code>DEMO3.JOY</code> playthrough
+            (<code>4.54 &rarr; 4.86 fps</code>).
+          </p>
+
+          <figure class="explainer-fig">
+            <a href="media/explainer-fast-raster.png" target="_blank" rel="noopener">
+              <img src="media/explainer-fast-raster.png" alt="Real NES gameplay frame overlaid with 5-tile dirty chunks vs full 20-tile rows showing 67% traffic reduction, alongside measured before/after FPS speedup bars" loading="lazy">
+            </a>
+            <figcaption>
+              <strong>Explainer 2 &mdash; Fast 6502 Rasteriser &amp; 5-Tile Dirty Chunks:</strong> Real NES frame delta
+              comparing old 20-tile full-row uploads (9 rows = 180 tiles / 2,880 B) against new 5-tile dirty chunks
+              (12 chunks = 60 tiles / 960 B, <strong>&minus;67% traffic</strong>), paired with measured combined-runtime
+              FPS speedups.
+            </figcaption>
+          </figure>
+
+          <h3>7.3 Deep Gameplay Colour Profiling for Parts 16003&ndash;16007</h3>
+          <p>
+            Previously, only Part 16002 received live gameplay colour profiling via <code>DEMO3.JOY</code>; Parts
+            16003&ndash;16007 (Prison, Caves/City, Tank, Palace, and Dragon Finale) ran with no input, leaving
+            <strong>60.5% of late-game palettes</strong> to static room-setup guesses that missed foreground sprites,
+            guards, lasers, and dark-backdrop contrasts.
+          </p>
+          <p>
+            We added deterministic scripted room walkers (<code>internal/awvm/walkers.go</code>) powered by the
+            original Part 16008 checkpoint entry states, VM state snapshots, natural thread-63 room transitions, and
+            real controller sequences — swinging the prison cage, crouching to trigger the alien gun recharge cutscene,
+            clearing cave/city checkpoints, operating the full tank dashboard (power &rarr; unlock &rarr; fire main
+            cannon &rarr; eject) purely through button presses, and crawling to the palace skylight laser. In just
+            <strong>2.25 seconds</strong> (5,142 VM frames), live palette coverage across Parts 16003&ndash;16007 jumps
+            from <strong>32/81 (39.5%) to 76/81 (93.8%, or 96.2% of all reachable palettes)</strong>, tripling
+            multi-colour 8&times;8 tile co-occurrence masks (<strong>2,349 &rarr; 7,091</strong>) and cutting mean Oklab
+            &Delta;E by <strong>&minus;34.0%</strong> in the Prison, <strong>&minus;30.4%</strong> in the Caves/City,
+            and <strong>&minus;14.7%</strong> in the Palace — eliminating pitch-black background collapses and wrong
+            foreground tinting by up to <strong>&minus;90%</strong>.
+          </p>
+
+          <figure class="explainer-fig">
+            <a href="media/explainer-colour-profiling.png" target="_blank" rel="noopener">
+              <img src="media/explainer-colour-profiling.png" alt="Side-by-side comparison of 1991 Amiga source, Before static fallback NES palettes, and After scripted room walker Oklab plans across Prison Elevator, Gun Recharge Cutscene, Tank Cannon Blast, and Palace Skylight Laser" loading="lazy">
+            </a>
+            <figcaption>
+              <strong>Explainer 3 &mdash; Before vs. After Oklab Colour Profiling:</strong> Real ROM colour-block
+              renders across four iconic late-game scenes showing restored purple cutscenes (<code>&minus;81.8%</code>
+              &Delta;E), sandstone tank explosions (<code>&minus;76.0%</code> &Delta;E), warm Lester skin tones in the
+              palace finale (<code>&minus;66.4%</code> &Delta;E), and teal prison elevator doors
+              (<code>&minus;55.6%</code> &Delta;E) with their 4&times;3 NES sub-palette strips beneath each frame.
+            </figcaption>
+          </figure>
+        </section>
+
+        <!-- 8. WHAT WE CAN STILL IMPROVE -->
+        <section id="improvements">
+          <h2>8. Areas We Could Still Improve</h2>
+          <p>
+            With 2A03 DPCM hero SFX, 5-tile dirty-chunk fast rasterisation, and deep late-game Oklab colour profiling
+            now shipped, three ambitious frontiers remain open:
+          </p>
+          <ul>
             <li><strong>Broader Real-Hardware &amp; Flashcart Compatibility:</strong> Because MMC5 is absent from
               EverDrive N8 Pro and PowerPak, an optional FPGA mapper core or a lower-spec mapper target (such as MMC3
               with 4-colour global palettes and reduced ExRAM trickery) would let more people boot the ROM on original
