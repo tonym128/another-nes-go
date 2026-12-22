@@ -614,6 +614,18 @@
               and <strong>1,164 B free</strong> in <code>upload3.bin</code>.</li>
           </ul>
 
+          <figure class="explainer-fig">
+            <a href="media/explainer-shadow-diff.png" target="_blank" rel="noopener">
+              <img src="media/explainer-shadow-diff.png" alt="Marked vs actually-changed 5-tile chunks, Scene 1 displayed FPS progression from 5.42 to 7.20 FPS, and 8 KB PRG bank headroom after merging feat/perf-scene1" loading="lazy">
+            </a>
+            <figcaption>
+              <strong>Explainer 4 &mdash; PRG-RAM Shadow Diffing &amp; Bank Fitting:</strong> Filtering unchanged
+              5-tile chunks cuts IRQ upload passes nearly 3&times;, pushes Scene 1 from <code>5.42</code> to
+              <code>7.20</code> avg FPS (<strong>+32.8%</strong>), and keeps <code>util.bin</code>,
+              <code>fixed.bin</code>, and <code>upload3.bin</code> within their 8 KB budgets.
+            </figcaption>
+          </figure>
+
           <h3>8.2 Scene 1 Benchmark (Part 16002, <code>DEMO3.JOY</code>)</h3>
           <p>
             Every configuration below ran to the exact same exit anchor (<code>Part 16003</code>,
@@ -681,6 +693,17 @@
             (<strong>10.27%</strong>), IRQ upload (<strong>6.65%</strong>), and page copy/scroll
             (<strong>5.94%</strong>).
           </p>
+
+          <figure class="explainer-fig">
+            <a href="media/explainer-cycle-breakdown.png" target="_blank" rel="noopener">
+              <img src="media/explainer-cycle-breakdown.png" alt="Stacked share and ranked bar chart of 6502 CPU cycles on the merged Scene 1 default (247.55M total cycles, 85.4% active)" loading="lazy">
+            </a>
+            <figcaption>
+              <strong>Explainer 5 &mdash; Merged Scene 1 6502 Cycle Breakdown:</strong> After shadow diffing and
+              pacing fixes, intentional wait time drops from ~38&ndash;40% on the older build to <code>14.59%</code>,
+              leaving CPU-side polygon decode, VM bytecode, quad strips, and span rasterising as the primary costs.
+            </figcaption>
+          </figure>
         </section>
 
         <!-- 9. WHAT WE CAN STILL IMPROVE -->
