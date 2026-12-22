@@ -398,7 +398,8 @@
               the harness to advance two joypad frames on a single VM tick, slowly desynchronising recorded gameplay.
               Keying playback strictly to one input per VM tick made the 150-second demo playthrough rock-solid.
               Separately, emitting an explicit NES 2.0 header (declaring 32 KB PRG-RAM + 8 KB CHR-RAM) ensured Mesen 2
-              and FCEUX configure MMC5 memory correctly — and uncovered an upstream CHR-RAM bug in <code>ares v148</code>.
+              and FCEUX configure MMC5 memory correctly — and uncovered an upstream CHR-RAM bug in <code>ares v148</code>
+              (fix submitted upstream in <a href="https://github.com/ares-emulator/ares/pull/2696" target="_blank" rel="noopener">ares-emulator/ares#2696</a>).
             </p>
           </div>
 
