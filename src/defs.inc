@@ -54,8 +54,7 @@ SUB_TILES = $7200
 SKIP_OAM  = $73
 SKIP_TILE = 240
 JOY_START  = $10       ; Start in the joy byte (bit-reversed pad, see read_input)
-JOY_SELECT = $20       ; Select: open the access-code screen (part 16008) when present
-MAX_DROPS   = 2       ; frames dropped in a row before one is shown anyway
+JOY_SELECT = $20       ; Select: go to DIR_SELPART (Another World's access-code screen)
 
 ; Directory (bank DIR_BANK at $A000), written by the converter
 DIR_MAGIC     = $A000  ; "AWNS"
@@ -72,6 +71,8 @@ DIR_PARTS     = $A010  ; 16 entries of 8 bytes:
 ;  +6,+7 bitmap list address in DIR_BANK ((resource, bank) pairs, $FF ends)
 DIR_SFX       = $A090  ; address of (res, note0+32, dur, sweep, flags) SFX table, $FF ends
 DIR_SKIPTAB   = $A092  ; 16 bytes: per-part hold-Start skip target ($FF none)
+DIR_SELPART   = $A0A4  ; part index Select goes to ($FF none)
+DIR_MAXDROPS  = $A0A5  ; frames dropped in a row before one is shown anyway
 DIR_DPCM      = $A0A2  ; address of (res, bank, addr64, len16, rate_flags) DPCM table, $FF ends
 
 ; VM variables the engine itself writes
@@ -288,7 +289,7 @@ pend_lo:   .res 4      ; bytes of deferred draw records at $7000 in the page
 pend_hi:   .res 4
 stage:     .res 10     ; draw record being made
 xrec:      .res 10     ; draw record being drawn
-pace_off:  .res 1      ; non-zero: show every frame (tests)
+max_drops: .res 1      ; frames dropped in a row before one is shown anyway, 0: show every frame
 snd_on:    .res 1      ; music playing
 snd_bank:  .res 1
 snd_ord:   .res 1      ; order being played

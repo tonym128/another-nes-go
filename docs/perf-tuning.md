@@ -8,7 +8,7 @@ Summary of experiments run across `perf-experiments` (`a5111a1`, `402cfd9`) and 
 |---|---|---|
 | `shadow_diff` | Enabled (PRG-RAM banks 4 & 5) | `src/util.s`, `internal/buildruntime/build.go`, `internal/nesconvert/rom.go` |
 | `PACE_WAIT` | `1` | `src/defs.inc`, `src/util.s` |
-| `MAX_DROPS` | `2` (was `15`) | `src/defs.inc` |
+| `max_drops` | `2` (was `15`) | the config ([config.md](config.md)) |
 | `--window-row` (`WIN_ROW`) | `8` (default) | `awnes buildruntime --window-row N` |
 | `CULL_W` | `0` (off) | `src/defs.inc`, `src/core.s` |
 
@@ -43,7 +43,7 @@ Summary of experiments run across `perf-experiments` (`a5111a1`, `402cfd9`) and 
    - Lowering `WIN_ROW` moves the 96 px window upward and starts the upload IRQ earlier (larger per-frame upload budget).
    - With `shadow_diff` enabled, average uploads already fit in a single NES frame, so `WIN_ROW=8` beat `2/4/6` on the intro (`13.39` vs `11.20–11.66` shown/s) while keeping the viewport centered.
 
-4. **Set `MAX_DROPS = 2` and `PACE_WAIT = 1`**
+4. **Set `max_drops` to 2 and `PACE_WAIT = 1`**
    - `MAX_DROPS` alone trades displayed FPS against VM speed; values `>= 4` behave identically to `15`.
    - `PACE_WAIT=1` waits 1 NMI for an in-flight upload to complete before dropping the frame. Paired with `shadow_diff`, it raises displayed FPS sharply (Gameplay `5.35 → 7.24/s`, Intro `13.39 → 18.07/s`), showing **97.7%** of gameplay VM ticks and **92.9%** of intro VM ticks.
    - For **full original game speed** instead of maximum displayed FPS, set `PACE_WAIT = 0`.
@@ -52,7 +52,7 @@ Summary of experiments run across `perf-experiments` (`a5111a1`, `402cfd9`) and 
 
 ## Tunable Knobs Reference
 
-### `MAX_DROPS` (`src/defs.inc`)
+### `max_drops` (the config; was `MAX_DROPS` in `src/defs.inc`)
 Max consecutive frames `util_display_pace` may drop before forcing one to display.
 
 | `MAX_DROPS` (no shadow, `PW=0`) | Gameplay shown/s | Gameplay vm/s | Intro shown/s | Intro vm/s |
@@ -88,7 +88,7 @@ Tile row (`2..14`) where the 96 px viewport starts. Lower values increase IRQ up
 Experimental switch to skip polygons with `bbw + bbh <= CULL_W` (in 320×200 units). `0` = disabled (default).
 
 ### `PACEOFF` (`harness/run.c`, `harness/prof.c`)
-Environment variable setting RAM byte `pace_off` (`$0724`) to `1` to bypass display pacing in headless tests.
+Environment variable setting RAM byte `max_drops` (`$0724`) to `0` to bypass display pacing in headless tests.
 
 ---
 

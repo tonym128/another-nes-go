@@ -3,6 +3,7 @@ package colourplan
 import (
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 
 	"github.com/tonym128/another-nes-go/internal/awbase"
@@ -508,7 +509,7 @@ func PlanPart(part int, pals [32][16]awbase.RGB, prof *awvm.Profile, zero []int,
 		}
 		st, _ := prof.Pals.Get(awvm.PartPal{Part: part, Pal: p})
 		sv := NewSolver(pals[p], st, zp, stale, tune.weights(part))
-		sv.dynBG = (part == 16001)
+		sv.dynBG = slices.Contains(tune.Coloured, part)
 		plans[p] = sv.Solve(warm)
 		if log != nil {
 			pl := plans[p]

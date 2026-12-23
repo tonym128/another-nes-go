@@ -28,7 +28,9 @@ type Config struct {
 	BakeMerge      bool // ... and merge runs of fixed-position draws
 	BakeExact      bool // ... but only shapes never drawn at a variable position
 	DPCMSFX        bool
-	OwnSounds      bool               // the sounds are not Another World's: no patches made for its resources
+	SoundPatches   bool               // use the patches made by hand for Another World's sounds
+	MaxDrops       int                // pictures dropped in a row before one is shown anyway
+	SelectPart     int                // the part the Select button goes to, 0: none
 	Colours        *colourplan.Tuning // nil: the default
 	ProfileSeconds float64
 	ProfileDemo3   bool
@@ -46,7 +48,7 @@ type Config struct {
 func ParseConfig(raw []byte, dir string) (*Config, error) {
 	cfg := &Config{
 		Dir: dir, ProfileSeconds: 400, ColourPlans: true, ProfileDemo3: true, ProfileWalkers: true,
-		SkipParts: map[int]int{},
+		SkipParts: map[int]int{}, MaxDrops: 2,
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
@@ -140,20 +142,32 @@ func ParseConfig(raw []byte, dir string) (*Config, error) {
 				return nil, err
 			}
 			cfg.ProfileWalkers = awbase.Truthy(v, true)
-		case "own_sounds":
-			if err := dec.Decode(&cfg.OwnSounds); err != nil {
+		case "sound_patches":
+			if err := dec.Decode(&cfg.SoundPatches); err != nil {
+				return nil, err
+			}
+		case "max_drops":
+			if err := dec.Decode(&cfg.MaxDrops); err != nil {
+				return nil, err
+			}
+			if cfg.MaxDrops < 0 || cfg.MaxDrops > 255 {
+				return nil, fmt.Errorf("max_drops is %d, not 0 to 255", cfg.MaxDrops)
+			}
+		case "select_part":
+			if err := dec.Decode(&cfg.SelectPart); err != nil {
 				return nil, err
 			}
 		case "colour_plan":
 			t := colourplan.DefaultTuning()
 			v := struct {
-				Palette string
-				Merge   *float64
-				Power   *float64
-				ByTime  *bool `json:"by_time"`
-				Weight  *map[int]float64
-				Parts   *map[int]map[int]float64 `json:"part_weight"`
-			}{Merge: &t.Merge, Power: &t.Power, ByTime: &t.ByTime, Weight: &t.Weight, Parts: &t.Parts}
+				Palette  string
+				Merge    *float64
+				Power    *float64
+				ByTime   *bool `json:"by_time"`
+				Weight   *map[int]float64
+				Parts    *map[int]map[int]float64 `json:"part_weight"`
+				Coloured *[]int                   `json:"backdrop_parts"`
+			}{Merge: &t.Merge, Power: &t.Power, ByTime: &t.ByTime, Weight: &t.Weight, Parts: &t.Parts, Coloured: &t.Coloured}
 			if err := dec.Decode(&v); err != nil {
 				return nil, err
 			}

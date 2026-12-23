@@ -254,6 +254,8 @@ util_init:
     sta skip_map,x
     dex
     bpl @skm
+    lda DIR_MAXDROPS
+    sta max_drops
     lda #$3C
     sta var_lo+VAR_RANDOM
     lda #$5A
@@ -436,12 +438,13 @@ util_skip:
     jsr sfx_silence
     jmp snd_silence
 
-; Select button: open the access-code screen (part 16008) when present in the ROM
-util_code_screen:
+; Select button: go to the part the config's select_part names, if not there already
+util_select:
     jsr map_dir
-    lda DIR_PARTS+64+3      ; part index 8 (16008): pal_bank != 0 when present
+    lda DIR_SELPART
+    bmi @none
+    cmp cur_part
     beq @none
-    lda #8
     sta req_part
     jmp util_skip
 @none:
@@ -2128,11 +2131,11 @@ util_display_pace:
     lda nmi_count
     sta deadline
 @due:
-    lda pace_off
-    bne @shownow
+    lda max_drops
+    beq @shownow
     lda drops
-    cmp #MAX_DROPS
-    bcs @show_resync        ; MAX_DROPS safety valve: show anyway, resync
+    cmp max_drops
+    bcs @show_resync        ; max_drops safety valve: show anyway, resync
     lda up_state
     ora flip_pend
     bne @drop               ; upload busy / flip pending: drop

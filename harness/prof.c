@@ -16,7 +16,7 @@ int main(int argc,char**argv){
  uint64_t total=0,stall=0;int buttons=0;
  for(int fr=1;fr<=frames;fr++){bool nf=false;
   while(!nf){int pc=nes->cpu.pc; if(pc>=0xA000&&pc<0xC000)pc-=0x2000;uint64_t c0=nes->cpu.cycles;bool st=nes->cpu.stall>0;
-   if(getenv("PACEOFF"))nes->ram[0x724]=1; if(!agnes_tick(nes,&nf))return 1;
+   if(getenv("PACEOFF"))nes->ram[0x724]=0; if(!agnes_tick(nes,&nf))return 1;
    if(fr>=from){uint64_t d=nes->cpu.cycles-c0; total+=d; if(st)stall+=d; else {int i=lookup(pc); cyc[i<0?nl:i]+=d; if(i>=0&&0)hp[pc]+=d;}}}
  }
  printf("total cpu cycles %llu over %d frames (%.0f/frame, 29780 per NES frame); stall(DMA) %llu\n",(unsigned long long)total,frames-from+1,(double)total/(frames-from+1),(unsigned long long)stall);

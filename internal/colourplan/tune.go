@@ -5,12 +5,13 @@ import "github.com/tonym128/another-nes-go/internal/awbase"
 // Tuning is what a game can change about its colour plans (the config's
 // "colour_plan"). The defaults were made for Another World.
 type Tuning struct {
-	Mesen  bool                    // match colours to Mesen's palette rather than the usual darker one
-	Merge  float64                 // stand-ins for a colour without a place that are this close become one colour, 0: never
-	Power  float64                 // how colour distances count, under 1: telling near shades apart matters more
-	ByTime bool                    // plan the palettes shown longest first, whatever pictures they share with others
-	Weight map[int]float64         // VM colours to favour (the player character's)
-	Parts  map[int]map[int]float64 // the same for one part, in place of Weight
+	Mesen    bool                    // match colours to Mesen's palette rather than the usual darker one
+	Merge    float64                 // stand-ins for a colour without a place that are this close become one colour, 0: never
+	Power    float64                 // how colour distances count, under 1: telling near shades apart matters more
+	ByTime   bool                    // plan the palettes shown longest first, whatever pictures they share with others
+	Weight   map[int]float64         // VM colours to favour (the player character's)
+	Parts    map[int]map[int]float64 // the same for one part, in place of Weight
+	Coloured []int                   // parts whose backdrop colour need not be black
 }
 
 // DefaultTuning is Another World's.

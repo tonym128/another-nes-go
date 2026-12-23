@@ -1,5 +1,8 @@
 {
   "first_part": 16001,
+  "select_part": 16008,
+  "sound_patches": true,
+  "colour_plan": {"backdrop_parts": [16001]},
   "profile_walkers": true,
   "dpcm_sfx": true,
   "skip_parts": {"16001": 16002, "16007": 16001},
