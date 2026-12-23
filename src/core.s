@@ -647,12 +647,9 @@ vm_frame:
     lda req_part
     cmp #$FF
     bne @nosel
-    lda cur_part
-    cmp #8
-    beq @nosel
-    lda #<util_code_screen
+    lda #<util_select
     sta vecjmp
-    lda #>util_code_screen
+    lda #>util_select
     sta vecjmp+1
     jsr call_util
 @nosel:

@@ -363,7 +363,7 @@ func Convert(dataDir, outPath string, cfg *Config, rt nesruntime.Runtime,
 				continue
 			}
 			mode, script, ok := sfx.BuildScript(r, raw)
-			ok = ok && !cfg.OwnSounds
+			ok = ok && cfg.SoundPatches
 			if ok {
 				key := string(script)
 				scAddr, has := scCache[key]
@@ -505,6 +505,14 @@ func Convert(dataDir, outPath string, cfg *Config, rt nesruntime.Runtime,
 	awbase.Le16(directory[12:14], musAddr)
 	awbase.Le16(directory[0x90:0x92], sfxAddr)
 	awbase.Le16(directory[0xA2:0xA4], dpcmAddr)
+	directory[0xA4] = 0xFF
+	if p := cfg.SelectPart; p != 0 {
+		if _, ok := presentSet[p]; !ok {
+			return nil, fmt.Errorf("select_part: part %d is not in the data", p)
+		}
+		directory[0xA4] = byte(p - 16000)
+	}
+	directory[0xA5] = byte(cfg.MaxDrops)
 	// hold Start to skip: per-part target table at $A092 ($FF none), plus
 	// legacy $A00E/$A00F pair
 	directory[14] = 0xFF

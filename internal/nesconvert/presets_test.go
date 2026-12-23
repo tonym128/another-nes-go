@@ -63,3 +63,24 @@ func TestParseConfigProfileWalkersToggle(t *testing.T) {
 		t.Fatalf("explicit true ProfileWalkers=false, want true")
 	}
 }
+
+// What was fixed in the converter for Another World is in its presets now.
+func TestGameOptions(t *testing.T) {
+	full, _, err := PresetConfig("full")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if full.MaxDrops != 2 || full.SelectPart != 16008 || !full.SoundPatches || full.Colours == nil || len(full.Colours.Coloured) != 1 || full.Colours.Merge != 65 {
+		t.Errorf("full preset: %+v, colours %+v", full, full.Colours)
+	}
+	own, err := ParseConfig([]byte(`{"max_drops": 5}`), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if own.MaxDrops != 5 || own.SelectPart != 0 || own.SoundPatches {
+		t.Errorf("another game: %+v", own)
+	}
+	if _, err := ParseConfig([]byte(`{"max_drops": 256}`), ""); err == nil {
+		t.Error("max_drops 256 accepted")
+	}
+}

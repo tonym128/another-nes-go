@@ -141,7 +141,7 @@ func cmdConvert(args []string) error {
 	dataDir := ap.pos[0]
 
 	// config: file on disk, or built-in preset ("demo" / "full" / awdemo.json / awfull.json)
-	cfg := &nesconvert.Config{}
+	cfg := &nesconvert.Config{MaxDrops: 2, SoundPatches: true}
 	if configPath != "" {
 		if raw, err := os.ReadFile(configPath); err == nil {
 			abs, err := filepath.Abs(configPath)

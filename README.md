@@ -48,6 +48,8 @@ Open `another.nes` or `another-full.nes` in an NTSC NES emulator with full MMC5 
 
 **Controls:** D-pad move/swim/crouch · **A** action/confirm · **B** jump/swim up · **Hold Start (3s)** skip intro · **Select** Access Code screen (full game).
 
+To convert another game in the same format, see [docs/config.md](docs/config.md).
+
 ## Videos (`media/`)
 
 - [`media/another-nes-explainer.mp4`](media/another-nes-explainer.mp4) — 2-minute technical explainer video

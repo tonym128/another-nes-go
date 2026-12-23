@@ -7,7 +7,7 @@ int main(int c,char**v){
  int frames=atoi(v[2]),from=atoi(v[3]);agnes_t*nes=agnes_make();agnes_load_ines_data(nes,rom,n);
  int prev=0,start=0,pop=0;long flips=0,chunks=0,dur=0,busy=0,full=0;
  for(int fr=1;fr<=frames;fr++){bool nf=false;
-  while(!nf){ if(getenv("PACEOFF"))nes->ram[0x724]=1; agnes_tick(nes,&nf);
+  while(!nf){ if(getenv("PACEOFF"))nes->ram[0x724]=0; agnes_tick(nes,&nf);
    int us=nes->ram[0x11];
    if(!prev&&us){pop=0;for(int i=0;i<6;i++)pop+=__builtin_popcount(nes->ram[0xE9+i]);start=fr;}
    if(prev&&!us&&fr>=from){flips++;chunks+=pop;dur+=fr-start+1;if(pop>=47)full++;}

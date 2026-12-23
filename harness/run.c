@@ -44,7 +44,7 @@ int main(int argc, char **argv) {
         agnes_input_t in = { .a = buttons & 1, .b = buttons >> 1 & 1, .select = buttons >> 2 & 1,
             .start = buttons >> 3 & 1, .up = buttons >> 4 & 1, .down = buttons >> 5 & 1,
             .left = buttons >> 6 & 1, .right = buttons >> 7 & 1 };
-        agnes_set_input(nes, &in, NULL); if (poff) nes->ram[poff] = 1;
+        agnes_set_input(nes, &in, NULL); if (poff) nes->ram[poff] = 0;
         if (getenv("TRACE")) {
             int tpc = strtol(getenv("TRACE"), 0, 16); bool nf = false;
             while (!nf) {
