@@ -80,6 +80,9 @@ func TestGameOptions(t *testing.T) {
 	if own.MaxDrops != 5 || own.SelectPart != 0 || own.SoundPatches {
 		t.Errorf("another game: %+v", own)
 	}
+	if own, err = ParseConfig([]byte(`{"sound_patches": "sounds.json"}`), "/game"); err != nil || own.PatchFile != "/game/sounds.json" || own.SoundPatches {
+		t.Errorf("a patch file: %+v, %v", own, err)
+	}
 	if _, err := ParseConfig([]byte(`{"max_drops": 256}`), ""); err == nil {
 		t.Error("max_drops 256 accepted")
 	}

@@ -356,6 +356,16 @@ func Convert(dataDir, outPath string, cfg *Config, rt nesruntime.Runtime,
 	stab := []byte{}
 	nScripted, scTotal := 0, 0
 	scCache := map[string]int{}
+	var own map[int]sfx.Patch
+	if cfg.PatchFile != "" {
+		raw, err := os.ReadFile(cfg.PatchFile)
+		if err == nil {
+			own, err = sfx.ParsePatches(raw)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("sound_patches %s: %w", cfg.PatchFile, err)
+		}
+	}
 	for _, r := range sortedKeys(sfxSet) {
 		if 0 <= r && r < 255 && r < len(data.Entries) && data.Entries[r].Type == awbase.RTSound {
 			raw, err := data.Load(r)
@@ -364,6 +374,9 @@ func Convert(dataDir, outPath string, cfg *Config, rt nesruntime.Runtime,
 			}
 			mode, script, ok := sfx.BuildScript(r, raw)
 			ok = ok && cfg.SoundPatches
+			if p, has := own[r]; has {
+				mode, script, ok = p.Mode, p.Script, true
+			}
 			if ok {
 				key := string(script)
 				scAddr, has := scCache[key]
