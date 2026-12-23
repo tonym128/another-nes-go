@@ -55,7 +55,7 @@ SKIP_OAM  = $73
 SKIP_TILE = 240
 JOY_START  = $10       ; Start in the joy byte (bit-reversed pad, see read_input)
 JOY_SELECT = $20       ; Select: open the access-code screen (part 16008) when present
-MAX_DROPS   = 5       ; frames dropped in a row before one is shown anyway
+MAX_DROPS   = 2       ; frames dropped in a row before one is shown anyway
 
 ; Directory (bank DIR_BANK at $A000), written by the converter
 DIR_MAGIC     = $A000  ; "AWNS"
