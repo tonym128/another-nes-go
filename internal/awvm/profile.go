@@ -18,6 +18,8 @@ type ProfileCfg struct {
 	Strings        map[int]string
 	ProfileDemo3   bool
 	ProfileWalkers bool
+	Keys           []string // recorded input files; they replace every other run
+	KillVars       []IVar   // what a recorded death sets
 }
 
 // RunProfile plays from the first part with no input for about `seconds` of
@@ -29,6 +31,12 @@ func RunProfile(data *awbase.Data, cfg ProfileCfg, seconds float64,
 	onFrame func(*VM, []byte, int), log func(string, ...any)) (*Profile, error) {
 	parts := cfg.Parts
 	prof := NewProfile()
+	if len(cfg.Keys) > 0 {
+		if err := PlayKeys(data, cfg, prof, cfg.Keys, onFrame, log); err != nil {
+			return nil, err
+		}
+		return prof, profileStatic(data, parts, cfg.InitialVars, prof, cfg.Strings, log)
+	}
 	vm := New(data, parts, cfg.InitialVars, prof, onFrame, cfg.Strings)
 	if err := vm.LoadPart(cfg.FirstPart); err != nil {
 		return nil, err

@@ -61,6 +61,8 @@ type VM struct {
 	State             [64]int
 	ReqState          [64]int
 	ip                int
+	opPC              int      // address of the instruction running
+	ov                *ovTrack // nil: not looking for overlays
 }
 
 // IVar is one parsed initial variable (config key and value), kept in the
@@ -186,6 +188,7 @@ func (vm *VM) runThread(t int) error {
 			return nil
 		}
 		op := code[vm.ip]
+		vm.opPC = vm.ip
 		vm.ip++
 		if op&0x80 != 0 {
 			vm.opCine(op)
@@ -318,6 +321,9 @@ func (vm *VM) step(op byte, stack *[]int) (int, error) {
 		}
 		fillByte(vm.Tags[p], byte(tv))
 		vm.Psub[p] = false
+		if vm.ov != nil {
+			vm.ov.fill(p, vm.opPC)
+		}
 	case 0x0F:
 		vm.opCopy(vm.b(), vm.b())
 	case 0x10:
@@ -440,6 +446,9 @@ func (vm *VM) opCopy(src, dst int) {
 			return
 		}
 		dy := scaleY(sy)
+		if vm.ov != nil {
+			vm.ov.copied(src, dst, vm.Part, dy)
+		}
 		vm.settle(src)
 		vm.settle(dst)
 		sp, st := vm.Pages[src], vm.Tags[src]
@@ -459,6 +468,9 @@ func (vm *VM) opCopy(src, dst int) {
 		src = vm.resolve(src & 0xBF)
 	}
 	if src != dst {
+		if vm.ov != nil {
+			vm.ov.copied(src, dst, vm.Part, 0)
+		}
 		vm.settle(src)
 		copy(vm.Pages[dst], vm.Pages[src])
 		copy(vm.Tags[dst], vm.Tags[src])
@@ -484,6 +496,9 @@ func (vm *VM) opDisplay(p int) {
 	}
 	vm.settle(vm.Front)
 	vm.record(secs)
+	if vm.ov != nil {
+		vm.ov.shown(vm.Front)
+	}
 	vm.Clock += secs
 	vm.Music.Advance(secs*fps, &vm.Vars)
 }
@@ -660,6 +675,10 @@ func (vm *VM) opCine(op byte) {
 		x += y - 199
 		y = 199
 	}
+	vm.Prof.Draws[DrawKey{vm.Parts[vm.Part].Poly, off}]++
+	if vm.ov != nil {
+		vm.ov.draw(vm.Work, vm.opPC, true)
+	}
 	vm.drawShape(vm.Poly, off, x, y, 64, 0xFF, 0)
 }
 
@@ -684,15 +703,19 @@ func (vm *VM) opSprite(op byte) {
 			y = int(vm.Vars[y])
 		}
 	}
-	zoom, seg := 64, vm.Poly
+	zoom, seg, res := 64, vm.Poly, vm.Parts[vm.Part].Poly
 	if op&0x02 != 0 {
 		if op&0x01 != 0 {
-			seg = vm.Poly2
+			seg, res = vm.Poly2, vm.Parts[vm.Part].Poly2
 		} else {
 			zoom = vm.b()
 		}
 	} else if op&0x01 != 0 {
 		zoom = int(vm.Vars[vm.b()]) & 0xFFFF
+	}
+	vm.Prof.Draws[DrawKey{res, off}]++
+	if vm.ov != nil {
+		vm.ov.draw(vm.Work, vm.opPC, op&0x30 != 0x10 && op&0x0C != 0x04 && op&0x03 != 0x01)
 	}
 	vm.drawShape(seg, off, x, y, zoom, 0xFF, 0)
 }

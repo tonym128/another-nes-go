@@ -8,6 +8,7 @@ import (
 
 	"github.com/tonym128/another-nes-go/internal/awbase"
 	"github.com/tonym128/another-nes-go/internal/awvm"
+	"github.com/tonym128/another-nes-go/internal/colourplan"
 	"github.com/tonym128/another-nes-go/internal/nesruntime"
 	"github.com/tonym128/another-nes-go/internal/sfx"
 )
@@ -25,6 +26,11 @@ const dataBankBase = 0xA000
 // convert(); the log lines mirror the Python's print() output.
 func Convert(dataDir, outPath string, cfg *Config, rt nesruntime.Runtime,
 	log func(string, ...any)) (*Report, error) {
+	tuning := colourplan.DefaultTuning()
+	if cfg.Colours != nil {
+		tuning = *cfg.Colours
+	}
+	colourplan.Configure(tuning)
 	data, err := awbase.OpenData(dataDir)
 	if err != nil {
 		return nil, err
@@ -127,6 +133,7 @@ func Convert(dataDir, outPath string, cfg *Config, rt nesruntime.Runtime,
 		pcfg := awvm.ProfileCfg{
 			Parts: presentSet, FirstPart: first, InitialVars: cfg.InitialVars,
 			Strings: stringsMap, ProfileDemo3: cfg.ProfileDemo3, ProfileWalkers: cfg.ProfileWalkers,
+			Keys: cfg.Keys, KillVars: cfg.KillVars,
 		}
 		prof, err = awvm.RunProfile(data, pcfg, cfg.ProfileSeconds, nil, log)
 		if err != nil {
@@ -309,7 +316,8 @@ func Convert(dataDir, outPath string, cfg *Config, rt nesruntime.Runtime,
 			strSet[s] = true
 		}
 	}
-	var mtab []byte
+	var mtab, musBank []byte // musBank: as long as what the modules take of bank musFirst
+	musFirst := 0
 	for _, r := range sortedKeys(modsSet) {
 		if r < len(data.Entries) && data.Entries[r].Type == awbase.RTMusic {
 			mod, err := data.Load(r)
@@ -317,13 +325,24 @@ func Convert(dataDir, outPath string, cfg *Config, rt nesruntime.Runtime,
 				return nil, err
 			}
 			if len(mod) > 0 {
-				block, err := ConvertMusic(mod)
+				block, err := ConvertMusic(mod, 0xA000)
 				if err != nil {
 					return nil, err
 				}
 				if len(block) > 0 {
-					b := rom.Place(fmt.Sprintf("mus:%d", r), block)
-					mtab = append(mtab, byte(r&0xFF), byte(r>>8), byte(b))
+					// short modules share a bank, each from a new page
+					page, pages := len(musBank)/256, (len(block)+255)/256
+					if page+pages > awbase.Bank/256 {
+						musBank, page = nil, 0
+					}
+					if page == 0 {
+						musFirst = rom.Place(fmt.Sprintf("mus:%d", r), block)
+					} else if block, err = ConvertMusic(mod, 0xA000+page*256); err != nil {
+						return nil, err
+					}
+					copy(rom.Banks[musFirst][page*256:], block)
+					musBank = append(musBank, make([]byte, pages*256)...)
+					mtab = append(mtab, byte(r), byte(page), byte(musFirst))
 					log("  music %d: %d orders, %d bytes as square-wave notes", r, block[0], len(block))
 				}
 			}
@@ -344,6 +363,7 @@ func Convert(dataDir, outPath string, cfg *Config, rt nesruntime.Runtime,
 				continue
 			}
 			mode, script, ok := sfx.BuildScript(r, raw)
+			ok = ok && !cfg.OwnSounds
 			if ok {
 				key := string(script)
 				scAddr, has := scCache[key]
@@ -440,7 +460,7 @@ func Convert(dataDir, outPath string, cfg *Config, rt nesruntime.Runtime,
 				dpcmSamples = append(dpcmSamples, smp)
 			}
 		}
-		startBank := max(rom.Next, awbase.DirBank+1)
+		startBank := max(rom.Next, awbase.FirstData)
 		maxDPCMBanks := 128 - (startBank + 1) // reserve fixed bank
 		if maxDPCMBanks > 0 && len(dpcmSamples) > 0 {
 			var skipped int
@@ -465,6 +485,11 @@ func Convert(dataDir, outPath string, cfg *Config, rt nesruntime.Runtime,
 				log("    0x%02X %-30s bank=%2d off=$%04X len=%4d B rate=$%02X (%.0f Hz) flags=$%02X",
 					e.Res, e.Name, e.Bank, 0xC000+int(e.Addr64)*64, e.Bytes, e.Rate, sfx.DMCRateHz(e.Rate), e.Flags)
 			}
+		}
+	}
+	if cfg.Bake {
+		if err := bakeShapes(rom, data, presentSet, cfg.BakeMerge, cfg.BakeExact, prof, log); err != nil {
+			return nil, err
 		}
 	}
 	dpcmAddr, err := dput(sfx.BuildDPCMTable(dpcmEntries))
@@ -513,10 +538,11 @@ func Convert(dataDir, outPath string, cfg *Config, rt nesruntime.Runtime,
 	rom.Banks[awbase.DirBank] = directory
 
 	rom.Banks[awbase.UtilBank] = rt.Util
+	rom.Banks[awbase.ExtBank] = rt.Ext
 	for k := 0; k < 4; k++ {
 		rom.Banks[awbase.UploadBank+k] = rt.Uploads[k]
 	}
-	usedB := max(rom.Next, awbase.DirBank+1) + 1 // + the fixed bank
+	usedB := max(rom.Next, awbase.FirstData) + 1 // + the fixed bank
 	size := 32
 	for size < usedB {
 		size *= 2

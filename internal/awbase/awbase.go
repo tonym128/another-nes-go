@@ -19,7 +19,8 @@ const (
 	UtilBank   = 0
 	UploadBank = 1
 	DirBank    = 5
-	FirstData  = 6
+	ExtBank    = 6
+	FirstData  = 7
 )
 
 // The NES window: 160x96 in 8x8 tiles.

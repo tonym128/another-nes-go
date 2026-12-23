@@ -38,7 +38,11 @@ var (
 	nesLabOrd []int
 )
 
-func init() {
+func init() { measure() }
+
+// measure works out nesLab for the palette in use.
+func measure() {
+	nesLabOrd = nil
 	set := map[int]bool{}
 	for _, i := range awbase.NESChoices {
 		set[i] = true
@@ -63,8 +67,6 @@ const (
 	warmExtra = 0.33
 	// orphanMin is the share of a palette's showing an unheld colour must have
 	orphanMin = 0.01
-	// orphanNear: stand-ins this close (cdist) may share an NES colour
-	orphanNear = 65.0
 )
 
 type choice struct {
@@ -300,7 +302,7 @@ func NesColours(plan *Plan, rgb [16]awbase.RGB) [16]int {
 				}
 			}
 		}
-		if mx > orphanNear {
+		if mx > tune.Merge {
 			continue
 		}
 		group := append(append([]int(nil), stand...), orphans...)
@@ -444,6 +446,14 @@ func PlanPart(part int, pals [32][16]awbase.RGB, prof *awvm.Profile, zero []int,
 		order = append(order, best)
 		delete(left, best)
 	}
+	if tune.ByTime {
+		sec := func(p int) float64 {
+			st, _ := prof.Pals.Get(awvm.PartPal{Part: part, Pal: p})
+			return st.Seconds
+		}
+		sort.Ints(order)
+		sort.SliceStable(order, func(i, j int) bool { return sec(order[i]) > sec(order[j]) })
+	}
 	plans := map[int]*Plan{}
 	for _, p := range order {
 		stale := ordmap.New[int, staleEnt]()
@@ -476,6 +486,9 @@ func PlanPart(part int, pals [32][16]awbase.RGB, prof *awvm.Profile, zero []int,
 					ks = sp.Mem(c)
 				}
 				if old, ok := stale.Get(c); ok {
+					if tune.ByTime && old.W > w {
+						i, ks = old.Idx, old.Ks
+					}
 					w += old.W
 				}
 				stale.Set(c, staleEnt{i, ks, w})
@@ -494,7 +507,7 @@ func PlanPart(part int, pals [32][16]awbase.RGB, prof *awvm.Profile, zero []int,
 			}
 		}
 		st, _ := prof.Pals.Get(awvm.PartPal{Part: part, Pal: p})
-		sv := NewSolver(pals[p], st, zp, stale)
+		sv := NewSolver(pals[p], st, zp, stale, tune.weights(part))
 		sv.dynBG = (part == 16001)
 		plans[p] = sv.Solve(warm)
 		if log != nil {

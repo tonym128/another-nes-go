@@ -219,6 +219,11 @@ util_init:
     sta dmin
     sta hsrc                ; neither pattern table half holds a page yet
     sta hsrc+1
+    ldx #11                 ; no shadow is up to date
+@stale:
+    sta sh_stale,x
+    dex
+    bpl @stale
     lda #0
     sta dmax
     ; VM state
@@ -472,9 +477,8 @@ util_music:
     cmp m1
     bne @nx
     iny
-    lda (ptr0),y
-    cmp m1+1
-    beq @got
+    lda m1+1                ; (a resource's high byte is 0: the module's
+    beq @got                ; page in its bank is there instead)
     dey
 @nx:
     iny
@@ -482,22 +486,26 @@ util_music:
     iny
     bne @find
 @got:
+    lda #0
+    sta snd_on              ; the NMI leaves the player alone meanwhile
+    lda (ptr0),y
+    ora #$A0
+    sta snd_page
     iny
     lda (ptr0),y
     pha
-    lda #0
-    sta snd_on              ; the NMI leaves the player alone meanwhile
     jsr snd_silence
     pla
     ora #ROM
     sta snd_bank
     sta shA
     sta MMC5_BANKA
-    lda $A000
-    sta snd_nord
-    lda $A001
+    jsr snd_orders
+    iny
+    lda (snd_ptr),y
     sta snd_step
-    lda $A002
+    iny
+    lda (snd_ptr),y
     sta snd_step+1
     lda m2
     ora m2+1
@@ -506,8 +514,10 @@ util_music:
 @own:
     lda tmp4
     sta snd_ord
-    cmp snd_nord
-    bcs @r
+    jsr snd_orders
+    cmp snd_ord
+    beq @r
+    bcc @r
     jsr snd_seek
     lda #0
     sta snd_acc
@@ -545,18 +555,34 @@ snd_tempo:
 @r:
     rts
 
+; the module's number of orders -> A; snd_ptr at its start, Y = 0
+snd_orders:
+    ldy #0
+    sty snd_ptr
+    lda snd_page
+    sta snd_ptr+1
+    lda (snd_ptr),y
+    rts
+
 ; snd_ord -> snd_ptr at that order's pattern, 64 rows (module bank at $A000)
 snd_seek:
+    jsr snd_orders
+    sta snd_rows            ; (for now)
+    lda #3
+    sta snd_ptr
     ldy snd_ord
-    lda $A003,y             ; the pattern's slot
+    lda (snd_ptr),y         ; the pattern's slot
     asl a
     clc
-    adc snd_nord
+    adc snd_rows
     tay                     ; 2 x slot + orders (assumes fewer than 128 of each)
-    lda $A003,y
-    sta snd_ptr
-    lda $A004,y
+    lda (snd_ptr),y
+    pha
+    inc snd_ptr
+    lda (snd_ptr),y
     sta snd_ptr+1
+    pla
+    sta snd_ptr
     lda #64
     sta snd_rows
     rts
@@ -684,9 +710,11 @@ snd_row:
     dec snd_rows
     bne @r
     inc snd_ord
-    lda snd_ord
-    cmp snd_nord
-    bcc @more
+    jsr snd_orders
+    cmp snd_ord
+    beq @end
+    bcs @more
+@end:
     lda #0                  ; end of the module
     sta snd_on
     jmp snd_silence
@@ -1956,39 +1984,57 @@ util_sfx_frame:
 @done:
     rts
 
-; ---------------------------------------------------------------- fill
-util_fill_fast:
-    .include "gen/fillfast.inc"
-
-; the front page's tile palette map gets the 4 KB CHR bank the upload writes
-; to (the hidden pattern table), so chunk 4 can copy it to ExRAM as it is
 util_set_tile_banks:
     lda front
     sta sh6
     sta MMC5_BANK6
+    ldx #39                 ; six parts of the map at once
     lda shown_pt
-    eor #1
-    sta tmp0
-    ldx #59                 ; four quarters of the map at once
-@l:
-    lda TILEPAL,x
+    beq @one
+@zero:
+    lda TILEPAL+0,x
     and #$C0
-    ora tmp0
-    sta TILEPAL,x
-    lda TILEPAL+60,x
+    sta TILEPAL+0,x
+    lda TILEPAL+40,x
     and #$C0
-    ora tmp0
-    sta TILEPAL+60,x
+    sta TILEPAL+40,x
+    lda TILEPAL+80,x
+    and #$C0
+    sta TILEPAL+80,x
     lda TILEPAL+120,x
     and #$C0
-    ora tmp0
     sta TILEPAL+120,x
-    lda TILEPAL+180,x
+    lda TILEPAL+160,x
     and #$C0
-    ora tmp0
-    sta TILEPAL+180,x
+    sta TILEPAL+160,x
+    lda TILEPAL+200,x
+    and #$C0
+    sta TILEPAL+200,x
     dex
-    bpl @l
+    bpl @zero
+    jmp map_work
+@one:
+@o:
+    lda TILEPAL+0,x
+    ora #1
+    sta TILEPAL+0,x
+    lda TILEPAL+40,x
+    ora #1
+    sta TILEPAL+40,x
+    lda TILEPAL+80,x
+    ora #1
+    sta TILEPAL+80,x
+    lda TILEPAL+120,x
+    ora #1
+    sta TILEPAL+120,x
+    lda TILEPAL+160,x
+    ora #1
+    sta TILEPAL+160,x
+    lda TILEPAL+200,x
+    ora #1
+    sta TILEPAL+200,x
+    dex
+    bpl @o
     jmp map_work
 
 ; NES colours of palette pal_req -> pal_next (shown at the flip)
@@ -2253,9 +2299,36 @@ util_display_prep:
     sta up_next
     lda front
     sta up_page
-    lda dpcm_active
-    bne @sf_go
+    lda dpcm_active         ; $C000 is the sample's while it plays: send all,
+    beq @filter             ; and the shadows go stale
+    lda $4015
+    and #$10
+    bne @playing
+    sta dpcm_active         ; it has ended since
+    beq @filter
+@playing:
+    lda shown_pt
+    eor #1
+    beq @st0
+    lda #6
+@st0:
+    tay
+    ldx #0
+@stl:
+    lda up_chunks,x
+    ora sh_stale,y
+    sta sh_stale,y
+    iny
+    inx
+    cpx #6
+    bne @stl
+    beq @sf_go
+@filter:
+    lda front               ; the page to send at $6000
+    sta sh6
+    sta MMC5_BANK6
     jsr util_shadow_filter
+    jsr map_work
     lda sub_pend
     ora tmp3
     bne @sf_go
@@ -2283,7 +2356,7 @@ util_shadow_filter:
     adc #4
     sta shC
     sta MMC5_BANKC
-    jsr $BB00               ; shadow_filter body in upload3.bin
+    jsr up3_filter
     pla
     sta shC
     sta MMC5_BANKC
@@ -3073,10 +3146,25 @@ util_mark_dirty:
     tay                     ; r (rmin..rmax)
 @mr:
     lda rchunk,y
-    beq @mnx
+    bne @mhit
+    cpy tmp3                ; (as @mnx, which is out of reach)
+    iny
+    bcc @mr
+    jmp @mend+UTIL_A
+@mhit:
     sta tmp5                ; 4-bit chunk mask (1..15)
     lda #0
     sta rchunk,y
+    lda draw_tl             ; tile columns drawn on, for the next copy onto it
+    cmp ROW_MIN,y
+    bcs @mmx
+    sta ROW_MIN,y
+@mmx:
+    lda draw_tr
+    cmp ROW_MAX,y
+    bcc @mex
+    sta ROW_MAX,y
+@mex:
     tya
     lsr a                   ; C = y & 1, A = byte offset (0..5)
     tax
@@ -3113,6 +3201,8 @@ util_mark_dirty:
     tax
     lda pdsrc,x             ; pdsrc[q]
     bne @mcn
+    lda #$0E                ; (its extents aren't mapped: whole chunks then)
+    sta ext_bad
     lda tmp0
     tax
     lda pdirty,x
@@ -3147,13 +3237,215 @@ util_mark_dirty:
 @mnx:
     cpy tmp3
     iny
-    bcc @mr
+    bcs @mend
+    jmp @mr+UTIL_A          ; (this runs at $A000, see draw_at)
+@mend:
     lda #$FF
     sta dmin
     lda #0
     sta dmax
 @none:
     rts
+
+; ---- edge maths of the polygon rasteriser: position-independent, core.s calls
+; it at UTIL_A ($A000)
+; Return C=1 if slice stays in [0, SCR_W-1] with xl <= xr for all rcnt rows.
+check_onscr:
+    lda xl+2
+    ora xr+2
+    bne @no
+    lda xl+1
+    cmp #SCR_W
+    bcs @no
+    lda xr+1
+    cmp #SCR_W
+    bcs @no
+    lda xr
+    cmp xl
+    lda xr+1
+    sbc xl+1
+    bcc @no
+    ldx rcnt
+    dex
+    stx m2
+    ldx #0                  ; xl + (rcnt-1)*sl -> tmp0..tmp1
+    jsr edge_bot+UTIL_A
+    bcc @no
+    ldx #3                  ; xr + (rcnt-1)*sr -> tmp3..tmp4
+    jsr edge_bot+UTIL_A
+    bcc @no
+    lda tmp3                ; require xl_bot <= xr_bot
+    cmp tmp0
+    lda tmp4
+    sbc tmp1
+    bcc @no
+    sec
+    rts
+@no:
+    clc
+    rts
+
+; X=0 (xl/sl -> tmp0..1) or X=3 (xr/sr -> tmp3..4); C=1 if in [0, SCR_W-1].
+edge_bot:
+    lda sl+2,x
+    bmi @neg
+    bne @bad
+    lda sl,x
+    sta m1
+    lda sl+1,x
+    sta m1+1
+    jsr mul24_8+UTIL_A
+    clc
+    lda xl,x
+    adc prod
+    sta tmp0,x
+    lda xl+1,x
+    adc prod+1
+    sta tmp1,x
+    lda xl+2,x
+    adc prod+2
+    bne @bad
+    beq @chk
+@neg:
+    cmp #$FF
+    bne @bad
+    lda sl,x
+    ora sl+1,x
+    beq @bad
+    sec
+    lda #0
+    sbc sl,x
+    sta m1
+    lda #0
+    sbc sl+1,x
+    sta m1+1
+    jsr mul24_8+UTIL_A
+    sec
+    lda xl,x
+    sbc prod
+    sta tmp0,x
+    lda xl+1,x
+    sbc prod+1
+    sta tmp1,x
+    lda xl+2,x
+    sbc prod+2
+    bne @bad
+@chk:
+    lda tmp1,x
+    cmp #SCR_W
+    bcs @bad
+    sec
+    rts
+@bad:
+    clc
+    rts
+
+; unsigned 16-bit (m1+1:m1) x 8-bit (m2) -> prod[0..2] via MMC5 multiplier
+mul24_8:
+    lda m1
+    sta $5205
+    lda m2
+    sta $5206
+    lda $5205
+    sta prod
+    lda $5206
+    sta prod+1
+    lda m1+1
+    sta $5205
+    lda $5205
+    clc
+    adc prod+1
+    sta prod+1
+    lda $5206
+    adc #0
+    sta prod+2
+    rts
+
+; signed dx (tmp0/1) over hh rows -> step tmp2..tmp4 (16.8 fixed point)
+edge_step:
+    lda tmp0
+    ora tmp1
+    bne @es_nz
+    sta tmp2                ; vertical edge (dx == 0): step = 0
+    sta tmp3
+    sta tmp4
+    rts
+@es_nz:
+    lda tmp1
+    sta sign
+    bpl @pos
+    sec
+    lda #0
+    sbc tmp0
+    sta tmp0
+    lda #0
+    sbc tmp1
+    sta tmp1
+@pos:
+    lda hh+1
+    beq @small
+    ; very tall edge: halve both until it fits a byte
+    lda hh
+    sta tmp5
+    lda hh+1
+    sta tmp6
+@shr:
+    lsr tmp6
+    ror tmp5
+    lsr tmp1
+    ror tmp0
+    lda tmp6
+    bne @shr
+    lda tmp5
+    bne @div
+    lda #1
+@div:
+    tax
+    bne @tab                ; h >= 1 here
+@small:
+    ldx hh
+    cpx #1
+    bne @tab
+    lda #0                  ; one row: step = dx << 8
+    sta tmp2
+    lda tmp0
+    sta tmp3
+    lda tmp1
+    sta tmp4
+    clv
+    bvc @sign
+@tab:
+    lda tmp0
+    sta m1
+    lda tmp1
+    sta m1+1
+    lda rcp_lo+UTIL_A,x
+    sta m2
+    lda rcp_hi+UTIL_A,x
+    sta m2+1
+    jsr umul16              ; dx * (65536 / h) >> 8
+    lda prod+1
+    sta tmp2
+    lda prod+2
+    sta tmp3
+    lda prod+3
+    sta tmp4
+@sign:
+    lda sign
+    bpl @r
+    sec
+    lda #0
+    sbc tmp2
+    sta tmp2
+    lda #0
+    sbc tmp3
+    sta tmp3
+    lda #0
+    sbc tmp4
+    sta tmp4
+@r:
+    rts
+
 
 ; Scroll the page mapped at $6000 (sh6) vertically in-place by signed NES lines
 ; tmp5 (non-zero, -95..95). Uses an 8x-unrolled 40-byte scanline copier.

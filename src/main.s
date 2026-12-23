@@ -2,4 +2,6 @@
 ; Original code. It contains no game data; tools/awnes.py adds the user's own.
 .include "defs.inc"
 .include "util.s"
+.include "ext.s"
+.include "up3.s"
 .include "core.s"

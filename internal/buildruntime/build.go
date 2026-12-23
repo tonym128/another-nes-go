@@ -99,13 +99,16 @@ func Run(o Options, log func(string, ...any)) error {
 	if err := genTables(gen, winRow); err != nil {
 		return err
 	}
+	if err := genExtTables(gen); err != nil {
+		return err
+	}
 	if err := genSkip(gen, winRow); err != nil {
 		return err
 	}
 	if err := genFastpage(gen); err != nil {
 		return err
 	}
-	if err := genUpload(out, winRow); err != nil {
+	if err := genUpload(gen, out, winRow); err != nil {
 		return err
 	}
 	binPath := filepath.Join(out, "runtime.bin")
@@ -129,13 +132,25 @@ func Run(o Options, log func(string, ...any)) error {
 	if err != nil {
 		return err
 	}
-	if len(data) != 0x4000 {
-		return fmt.Errorf("runtime.bin is %d bytes, want 16384", len(data))
+	if len(data) != 0x6600 {
+		return fmt.Errorf("runtime.bin is %d bytes, want 26112", len(data))
 	}
 	if err := os.WriteFile(filepath.Join(out, "util.bin"), data[:0x2000], 0o644); err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(out, "fixed.bin"), data[0x2000:], 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(out, "ext.bin"), data[0x2000:0x4000], 0o644); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(out, "fixed.bin"), data[0x4600:], 0o644); err != nil {
+		return err
+	}
+	up3Path := filepath.Join(out, "upload3.bin")
+	up3, err := os.ReadFile(up3Path)
+	if err != nil {
+		return err
+	}
+	copy(up3[0x1A00:], data[0x4000:0x4600])
+	if err := os.WriteFile(up3Path, up3, 0o644); err != nil {
 		return err
 	}
 	log("runtime ok")
@@ -290,6 +305,65 @@ func genTables(gen string, winRow int) error {
 		font.WriteString("    .byte " + strings.Join(parts, ", ") + "  ; " + pyReprChar(byte(c)) + "\n")
 	}
 	return writeFile(filepath.Join(gen, "font.inc"), font.String())
+}
+
+// genExtTables writes the baked-shape renderer's own tables (ext.s), by pixel
+// column, by screen line and by dither pair.
+func genExtTables(gen string) error {
+	col := func(f func(x int) int) []int {
+		v := make([]int, scrW)
+		for x := range v {
+			v[x] = f(x)
+		}
+		return v
+	}
+	line := func(f func(y int) int) []int {
+		v := make([]int, scrH)
+		for y := range v {
+			v[y] = f(y)
+		}
+		return v
+	}
+	rowAddr := func(y int) int { return 0x6000 + (y/8)*320 + (y%8)*40 }
+	// a checkerboard of colour a (even pixels of even lines) and b
+	dither := func(plane, even, odd int) []int {
+		v := make([]int, 16)
+		for i := range v {
+			if i>>2>>plane&1 != 0 {
+				v[i] |= even
+			}
+			if i&3>>plane&1 != 0 {
+				v[i] |= odd
+			}
+		}
+		return v
+	}
+	var b strings.Builder
+	b.WriteString(emit("x_tile", col(func(x int) int { return x / 8 })))
+	b.WriteString(emit("x_tile20", col(func(x int) int { return x/8 + tilesW })))
+	b.WriteString(emit("x_lm", col(func(x int) int { return 0xFF >> (x & 7) })))
+	b.WriteString(emit("x_rm", col(func(x int) int { return (0xFF00 >> ((x & 7) + 1)) & 0xFF })))
+	b.WriteString(emit("x_clo", col(func(x int) int { return (0x0F << (x / 40)) & 0x0F })))
+	b.WriteString(emit("x_chi", col(func(x int) int { return (1 << (x/40 + 1)) - 1 })))
+	b.WriteString(emit("x_rlo", line(func(y int) int { return rowAddr(y) & 0xFF })))
+	b.WriteString(emit("x_rhi", line(func(y int) int { return rowAddr(y) >> 8 })))
+	b.WriteString(emit("x_row", line(func(y int) int { return y / 8 })))
+	b.WriteString(emit("x_r20", line(func(y int) int { return y / 8 * tilesW })))
+	b.WriteString(emit("x_ev", line(func(y int) int {
+		v := 0
+		if y&3 == 2 {
+			v |= 0x80
+		}
+		if y&7 == 7 {
+			v |= 0x40
+		}
+		return v
+	})))
+	b.WriteString(emit("x_e0", dither(0, 0xAA, 0x55)))
+	b.WriteString(emit("x_e1", dither(1, 0xAA, 0x55)))
+	b.WriteString(emit("x_o0", dither(0, 0x55, 0xAA)))
+	b.WriteString(emit("x_o1", dither(1, 0x55, 0xAA)))
+	return writeFile(filepath.Join(gen, "xtables.inc"), b.String())
 }
 
 func ints2lo(xs []int) []int {
@@ -517,7 +591,7 @@ func genFastpage(gen string) error {
 // genUpload writes the upload code banks: 0-2 hold the 12 tile rows x 4
 // chunks (5 tiles, 80 bytes each) at uploadOrg ($A000) + n*$800 + ch*$200; bank 3
 // holds the ExRAM writer at +$0000 and copy_row_0..11 chunk copiers at +$0800.
-func genUpload(out string, winRow int) error {
+func genUpload(gen, out string, winRow int) error {
 	for k := range 3 {
 		code := make([]byte, 0x2000)
 		for i := range code {
@@ -595,12 +669,11 @@ func genUpload(out string, winRow int) error {
 	// diff_row_0..11 at 0x0E00 + r*0x100 ($AE00 + r*0x100):
 	// Compares 5 tiles starting at X between $6000 (front) and $C000 (shadow).
 	// On match: returns C=0. On mismatch: copies all 5 tiles from $6000->$C000
-	// starting at tmp3 (saved X) and returns C=1.
+	// from the column in tmp5 and returns C=1.
 	const diffBase = 0x0E00
 	const diffStride = 0x100
 	for r := range 12 {
 		var dc []byte
-		// Save start X into tmp3 ($002E? No, caller stores X in $00, or pass via $03? Wait: caller stores X in tmp3!)
 		// Actually compare loop uses X=col, Y=4..0. If dirty, jump to copy at fixed offset.
 		// Split 8 lines into 2x4 so every BNE fits easily within +127.
 		// Layout: [first 4 lines] [BEQ +3; JMP dirty] [last 4 lines] [INX;DEY;BMI+3;JMP entry] [CLC;RTS] [dirty: ...]
@@ -650,10 +723,15 @@ func genUpload(out string, winRow int) error {
 			}
 			dc[bp] = byte(rel)
 		}
-		// Dirty: reload X from caller-provided zp? Caller sets X in $02 (tmp0? Let's use $0009=tmp3? No, read from label? Pass X in A on entry, saved in $02? Even simpler: STA $0002? Let's pass X in $0006!)
-		// Wait: inside util_shadow_filter we pass `tmp3` via dedicated ZP addr passed in `diffBase`: actually STX $F2 right at start? No, STX $F2 costs 2B and saves caller setup!
-		// Even simpler: use $00F2 (free ZP): caller puts start X in $F2 before JSR, and keeps X=start, Y=4.
-		dc = append(dc, 0xA6, 0xF5, 0xA0, 0x04) // LDX $F2; LDY #4
+		// Dirty: the caller keeps the start column in tmp5 ($05)
+		if r == 0 {
+			inc := fmt.Sprintf("; generated by buildruntime: chunk comparers in upload3\nDIFF_PAGE = $%02X    ; row r's at (DIFF_PAGE + r) * 256\nDIFF_COPY = $%02X    ; entry that only copies\n",
+				(uploadOrg+diffBase)>>8, dirtyOff)
+			if err := writeFile(filepath.Join(gen, "up3.inc"), inc); err != nil {
+				return err
+			}
+		}
+		dc = append(dc, 0xA6, 0x05, 0xA0, 0x04) // LDX tmp5; LDY #4
 		cpStart := len(dc)
 		for line := range 8 {
 			for plane := range 2 {
@@ -671,42 +749,6 @@ func genUpload(out string, winRow int) error {
 		}
 		copy(bank3[diffBase+r*diffStride:], dc)
 	}
-	// copy_full ($BA00): copies 3840 bytes from $6000 -> $C000 (15 pages)
-	cf := []byte{
-		0xA9, 0x01, 0xE0, 0x00, 0xF0, 0x01, 0x0A, // A = (X==0 ? 1 : 2)
-		0x85, 0x02,                               // STA tmp0 ($02)
-		0x25, 0xF6,                               // AND shd_init ($F6)
-		0xF0, 0x02,                               // BEQ do_init
-		0x18, 0x60,                               // CLC; RTS
-		0xA5, 0x02, 0x05, 0xF6, 0x85, 0xF6,       // ORA shd_init; STA shd_init
-		0xA9, 0xFF, 0xA0, 0x05, 0x99, 0xE9, 0x00, 0x88, 0x10, 0xFA, // fill up_chunks=$FF
-		0xA9, 0x00, 0x85, 0x08, 0x85, 0x0A, // LDA #0; STA ptr0; STA ptr1
-		0xA9, 0x60, 0x85, 0x09,             // LDA #$60; STA ptr0+1
-		0xA9, 0xC0, 0x85, 0x0B,             // LDA #$C0; STA ptr1+1
-		0xA2, 0x0F, 0xA8,                   // LDX #15; TAY
-		0xB1, 0x08, 0x91, 0x0A,             // LDA (ptr0),Y; STA (ptr1),Y
-		0xC8, 0xD0, 0xF9,                   // INY; BNE -7
-		0xE6, 0x09, 0xE6, 0x0B,             // INC ptr0+1; INC ptr1+1
-		0xCA, 0xD0, 0xF2,                   // DEX; BNE -14
-		0x38, 0x60,                         // SEC; RTS
-	}
-	copy(bank3[0x1A00:], cf)
-	// shadow_filter ($BB00): body of util_shadow_filter moved out of UTIL bank
-	// to make room for feat/perf-scene1 pacing and incremental dirty-chunk code.
-	// Calls copy_full ($BA00), then diffs marked 5-tile chunks via diff_row_0..11
-	// ($AE00..$B9FF), clearing unchanged chunks from up_chunks ($E9..$EE).
-	sf := []byte{
-		0x20, 0x00, 0xBA, 0x90, 0x01, 0x60, 0xA9, 0x00, 0x85, 0x03, 0x85, 0x00,
-		0x4A, 0xAA, 0xB5, 0xE9, 0x90, 0x04, 0x4A, 0x4A, 0x4A, 0x4A, 0x29, 0x0F,
-		0xF0, 0x4A, 0x85, 0x01, 0xA9, 0xAE, 0x18, 0x65, 0x00, 0x85, 0x70, 0xA9,
-		0x00, 0x85, 0x6F, 0x85, 0x02, 0xA6, 0x02, 0xA5, 0x01, 0x3D, 0x70, 0xBB,
-		0xF0, 0x2A, 0x8A, 0x0A, 0x0A, 0x65, 0x02, 0x85, 0xF5, 0xAA, 0xA0, 0x04,
-		0x20, 0x6D, 0xBB, 0x90, 0x04, 0xE6, 0x03, 0xB0, 0x17, 0xA5, 0x00, 0x4A,
-		0xAA, 0xA4, 0x02, 0xB9, 0x70, 0xBB, 0x49, 0xFF, 0x90, 0x06, 0x0A, 0x0A,
-		0x0A, 0x0A, 0x09, 0x0F, 0x35, 0xE9, 0x95, 0xE9, 0xE6, 0x02, 0xA5, 0x02,
-		0xC9, 0x04, 0xD0, 0xC5, 0xE6, 0x00, 0xA5, 0x00, 0xC9, 0x0C, 0xD0, 0xA0,
-		0x60, 0x6C, 0x6F, 0x00, 0x01, 0x02, 0x04, 0x08,
-	}
-	copy(bank3[0x1B00:], sf)
+	// $BA00 on: src/up3.s, put in by Run once it is assembled
 	return os.WriteFile(filepath.Join(out, "upload3.bin"), bank3, 0o644)
 }

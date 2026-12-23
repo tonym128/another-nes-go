@@ -25,11 +25,12 @@ EXRAM        = $5C00   ; MMC5 ExRAM: extended attributes (palette << 6 | 4 KB CH
 MMC5_IRQST   = $5204
 
 ; ROM layout (8 KB banks): 0 util, 1-4 upload code, 5 directory,
-; 6..size-2 game data & DPCM banks (up to 121 banks = 1 MB MMC5 ROM), last bank fixed runtime.
+; 6 extension code, 7..size-2 game data & DPCM banks (up to 121 banks = 1 MB MMC5 ROM), last bank fixed runtime.
 ; MMC5_BANKC ($C000-$DFFF) is reserved exclusively for 2A03 DPCM sample playback.
 UTIL_BANK   = 0        ; util code, runs at $8000
 UPLOAD_BANK = 1        ; 4 banks of generated upload code, run at $A000
 DIR_BANK    = 5        ; directory written by the converter, read at $A000
+EXT_BANK    = 6        ; baked-shape renderer, runs at $8000 (ext.s)
 ROM         = $80      ; MMC5 bank register: ROM, not RAM
 UTIL_A      = $2000    ; util bank data seen at $A000 (rasteriser maps it there)
 
@@ -37,6 +38,7 @@ UTIL_A      = $2000    ; util bank data seen at $A000 (rasteriser maps it there)
 SCR_W     = 160
 SCR_H     = 96
 TILES_W   = 20
+.include "gen/up3.inc"    ; DIFF_PAGE, DIFF_COPY
 .include "gen/window.inc" ; WIN_ROW, WIN_COL, IRQ_LINE, UP_ROWS (tools/build_runtime.py)
 .include "gen/skipdefs.inc" ; SKIP_FRAMES, SKIP_TILES, SKIP_NSPR, SKIP_DIGIT, SKIP_DSPR
 BORDER_TILE = 254
@@ -109,7 +111,6 @@ flip_pend: .res 1
 pal_pend:  .res 1      ; new NES colours wait for the flip
 pal_dirty: .res 1      ; NMI writes the palette
 joy:       .res 1
-last_disp: .res 1
 ; VM
 ip:        .res 2      ; bytecode pointer in $8000-$BFFF
 code_base: .res 1      ; first ROM bank of this part's bytecode
@@ -120,7 +121,6 @@ cur_part:  .res 1
 req_part:  .res 1      ; $FF none
 thread:    .res 1
 csp:       .res 1      ; call stack depth
-brk_flag:  .res 1      ; 1 yield, 2 kill
 opcode:    .res 1
 work_page: .res 1      ; page drawn into (0-3)
 front:     .res 1      ; page on screen
@@ -250,9 +250,23 @@ irq_ch:    .res 1      ; IRQ-only: active chunk index (0..3)
 pscroll:   .res 4      ; deferred vertical scroll (signed NES lines) per page (0 = none)
 
 ; ---------------------------------------------------------------- RAM
-shd_tx:    .res 1
-shd_init:  .res 1
 pwait:     .res 1
+sh_stale:  .res 12     ; per half, packed chunks whose PRG-RAM shadow is out of date
+; baked shapes (ext.s) share bytes only the polygon decoder uses
+bk_x       = bbw           ; left edge of the shape, signed NES pixels
+bk_y       = bbh           ; top line, signed
+bk_len     = px1           ; bytes to the next segment
+bk_dy      = px1+1         ; data offset of the next line
+bk_flag    = py1
+bk_clip    = py1+1         ; bit 7 clip x, bit 6 clip lines
+bk_col     = nv
+bk_vl      = qi            ; line loop (qi, qj)
+bk_vr      = yrow          ; rectangle loop
+bk_cc      = hh            ; dirty chunks of this tile row so far
+bk_keep    = hh+1          ; ... that the next row starts with (rectangles)
+bk_pm      = xl            ; 0 solid, 1 blend, $80 copy
+bk_t       = xl+1
+bk_mid     = xl+2          ; whole bytes between a span's edges
 .segment "BSS"
 var_lo:    .res 256    ; $0200
 var_hi:    .res 256    ; $0300
@@ -278,7 +292,7 @@ pace_off:  .res 1      ; non-zero: show every frame (tests)
 snd_on:    .res 1      ; music playing
 snd_bank:  .res 1
 snd_ord:   .res 1      ; order being played
-snd_nord:  .res 1
+snd_page:  .res 1      ; the high byte of the module's address there
 snd_rows:  .res 1      ; rows left in the pattern
 snd_acc:   .res 2      ; frames x 256 since the last row
 snd_step:  .res 2      ; frames x 256 per row
@@ -321,5 +335,14 @@ skip_map:  .res 16     ; per-part hold-Start skip target ($FF = not skippable)
 ; --- DPCM SFX ---
 dpcm_active:.res 1     ; non-zero while a 2A03 DPCM hero SFX is playing
 dpcm_ch:    .res 1     ; VM channel 0-3 that triggered the active DPCM SFX
+ext_bad:    .res 1     ; bit per page: page 0 was drawn on since, its row extents don't count
+; Tile columns drawn on per tile row since the page was last copied onto, in
+; the page's own bank past its draw records (pages 1-3)
+ROW_MIN    = $7F10     ; 12 bytes, $FF none
+ROW_MAX    = $7F1C     ; 12 bytes, 0 none
+; the draw at hand: its first and last tile column (xrec is free once read)
+draw_tl    = xrec+1
+draw_tr    = xrec+2
+UP_NOCMP   = 0         ; so few chunks to send are not worth comparing (0: always compare)
 CULL_W = 0   ; perf experiment: drop polygons with bbw+bbh <= N (320x200 units); 0 = off
 PACE_WAIT   = 1        ; NMIs to wait for an in-flight upload before dropping
