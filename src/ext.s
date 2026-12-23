@@ -21,7 +21,12 @@ bk_draw:
     beq @baked
     dex
     dex
+    beq @zoom
+    dex
+    dex
     bne @none
+    jmp bk_overlay
+@zoom:
     lda zoom+1
     bne @poly
     lda zoom
@@ -39,21 +44,7 @@ bk_draw:
 @none:
     rts
 @baked:
-    ldy #2
-    lda (pp),y              ; the link: pp is just past its $01
-    pha
-    dey
-    lda (pp),y
-    pha
-    dey
-    lda (pp),y
-    sta pbank
-    sta shA
-    sta MMC5_BANKA
-    pla
-    sta pp
-    pla
-    sta pp+1
+    jsr bk_follow
     ; origin: bk_x = (ptx >> 1) + left, bk_y = scale_y(pty) + top
     lda ptx+1
     cmp #$80
@@ -186,7 +177,149 @@ bk_draw:
     sta bk_col
     lda #5
     sta bk_len
-    ; fall into bk_next
+    jmp bk_next
+
+; ---------------------------------------------------------------- overlays
+bk_follow:
+    ldy #2
+    lda (pp),y              ; the link: pp is just past its first byte
+    pha
+    dey
+    lda (pp),y
+    pha
+    dey
+    lda (pp),y
+    sta pbank
+    sta shA
+    sta MMC5_BANKA
+    pla
+    sta pp
+    pla
+    sta pp+1
+    rts
+
+; A fixed foreground the backdrop (page 3) holds as well: on a page that is a
+; copy of it, draw it only in the cells drawn on since. Its data: 48 offsets,
+; 4 a tile row, 0 for nothing there, to segments in screen coordinates.
+ov_base = m1
+ov_row  = m2
+ov_i    = m2+1
+ov_bits = prod
+ov_mask = xrec+3            ; 6 bytes: two rows each, as pdirty
+bk_overlay:
+    jsr bk_follow
+    sta ov_base+1
+    lda pp
+    sta ov_base
+    ldx sh6
+    lda pdsrc,x
+    cmp #3
+    bne @all
+    ldy page_off6,x
+    ldx #0
+@cp:
+    lda pdirty,y
+    sta ov_mask,x
+    iny
+    inx
+    cpx #6
+    bne @cp
+    beq @go
+@all:
+    lda #$FF
+    ldx #5
+@fa:
+    sta ov_mask,x
+    dex
+    bpl @fa
+@go:
+    lda #0
+    sta bk_x
+    sta bk_x+1
+    sta bk_y
+    sta bk_y+1
+    sta bk_clip
+    sta ov_row
+    sta ov_i
+    sta draw_tl
+    lda #TILES_W-1
+    sta draw_tr
+    lda #$FF
+    sta bk_col
+@row:
+    lda ov_row
+    lsr a
+    tax
+    lda ov_mask,x
+    bcs @odd
+    and #$0F
+    bcc @bits
+@odd:
+    lsr a
+    lsr a
+    lsr a
+    lsr a
+@bits:
+    sta ov_bits
+    beq @skip
+    lda ov_row              ; the page's dirty range
+    asl a
+    asl a
+    asl a
+    cmp dmin
+    bcs @d1
+    sta dmin
+@d1:
+    ora #7
+    cmp dmax
+    bcc @cell
+    sta dmax
+@cell:
+    lsr ov_bits
+    bcc @next
+    ldy ov_i
+    iny
+    lda (ov_base),y
+    beq @low                ; under 256, or nothing
+    clc
+    adc ov_base+1
+    sta pp+1
+    dey
+    lda (ov_base),y
+@at:
+    clc
+    adc ov_base
+    sta pp
+    bcc @draw
+    inc pp+1
+@draw:
+    lda #0
+    sta bk_len
+    jsr bk_next
+@next:
+    inc ov_i
+    inc ov_i
+    lda ov_bits
+    bne @cell
+@skip:
+    inc ov_row
+    lda ov_row
+    cmp #12
+    beq @r
+    asl a
+    asl a
+    asl a
+    sta ov_i
+    bne @row
+@low:
+    lda ov_base+1
+    sta pp+1
+    dey
+    lda (ov_base),y
+    beq @next
+    bne @at
+@r:
+    rts
 
 ; ---------------------------------------------------------------- segments
 bk_next:

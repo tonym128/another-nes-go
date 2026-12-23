@@ -55,7 +55,7 @@ SKIP_OAM  = $73
 SKIP_TILE = 240
 JOY_START  = $10       ; Start in the joy byte (bit-reversed pad, see read_input)
 JOY_SELECT = $20       ; Select: open the access-code screen (part 16008) when present
-MAX_DROPS   = 2       ; frames dropped in a row before one is shown anyway
+MAX_DROPS   = 5       ; frames dropped in a row before one is shown anyway
 
 ; Directory (bank DIR_BANK at $A000), written by the converter
 DIR_MAGIC     = $A000  ; "AWNS"
@@ -292,7 +292,7 @@ pace_off:  .res 1      ; non-zero: show every frame (tests)
 snd_on:    .res 1      ; music playing
 snd_bank:  .res 1
 snd_ord:   .res 1      ; order being played
-snd_nord:  .res 1
+snd_page:  .res 1      ; the high byte of the module's address there
 snd_rows:  .res 1      ; rows left in the pattern
 snd_acc:   .res 2      ; frames x 256 since the last row
 snd_step:  .res 2      ; frames x 256 per row

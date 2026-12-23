@@ -82,7 +82,11 @@ func bakeShapes(rom *Rom, data *awbase.Data, present map[int]awbase.PartRes, mer
 		}
 		parts = append(parts, p)
 	}
-	res, err := bake.Link(parts, bake.Options{FirstBank: rom.Next, MaxBanks: 127 - rom.Next, Merge: merge, Exact: exact})
+	var overlays *awvm.Overlays
+	if prof != nil && merge {
+		overlays = prof.Overlays
+	}
+	res, err := bake.Link(parts, bake.Options{FirstBank: rom.Next, MaxBanks: 127 - rom.Next, Merge: merge, Exact: exact, Overlays: overlays})
 	if err != nil {
 		return err
 	}

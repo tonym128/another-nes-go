@@ -11,8 +11,8 @@ import (
 
 const (
 	maxSets   = 160
-	black     = 16 // the backdrop colour in a plan: always black
 	staleCost = 160.0
+	black     = 16 // the backdrop colour in a plan: always black
 )
 
 func sq(v float64) float64 { return v * v }
@@ -84,7 +84,8 @@ func (s *Solver) staleW(c int) float64 {
 }
 
 // NewSolver builds the solver for one palette.
-func NewSolver(rgb [16]awbase.RGB, stats *awvm.Stats, zero []int, stale *ordmap.Map[int, staleEnt]) *Solver {
+// weight: VM colours that count for more (may be nil).
+func NewSolver(rgb [16]awbase.RGB, stats *awvm.Stats, zero []int, stale *ordmap.Map[int, staleEnt], weight map[int]float64) *Solver {
 	s := &Solver{rgb: rgb, zero: map[int]bool{}, stale: stale}
 	for _, c := range zero {
 		s.zero[c] = true
@@ -129,12 +130,19 @@ func NewSolver(rgb [16]awbase.RGB, stats *awvm.Stats, zero []int, stale *ordmap.
 	for i, cs := range s.sets {
 		sqrts[i] = math.Sqrt(cs.w)
 	}
+	for i, cs := range s.sets {
+		for _, c := range cs.colors {
+			if w := weight[c]; w > 0 {
+				sqrts[i] *= w
+			}
+		}
+	}
 	norm := awbase.PySum(sqrts)
 	if norm == 0 {
 		norm = 1.0
 	}
 	for i := range s.sets {
-		s.sets[i].w = math.Sqrt(s.sets[i].w) / norm
+		s.sets[i].w = sqrts[i] / norm
 		for _, c := range s.sets[i].colors {
 			s.pres[c] += s.sets[i].w
 		}
@@ -185,6 +193,9 @@ func NewSolver(rgb [16]awbase.RGB, stats *awvm.Stats, zero []int, stale *ordmap.
 				extra = 0
 			}
 			s.D[a][b] = d + 0.45*extra
+			if tune.Power != 1 {
+				s.D[a][b] = 100 * math.Pow(s.D[a][b]/100, tune.Power)
+			}
 		}
 	}
 	return s

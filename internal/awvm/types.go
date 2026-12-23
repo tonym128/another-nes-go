@@ -48,6 +48,7 @@ type Profile struct {
 	PartsSeen []int
 	Seconds   *ordmap.Map[int, float64]
 	Draws     map[DrawKey]int
+	Overlays  *Overlays // nil: no recorded play to find them with
 }
 
 // DrawKey keys how often a shape was drawn: its polygon resource and offset.

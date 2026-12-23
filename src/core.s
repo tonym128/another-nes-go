@@ -1268,7 +1268,7 @@ op_setpal:
     sta ptr0+1
     lda (ptr0),y
     sta cur_plan
-    rts
+    jmp map_code_banks      ; (an instruction may run on into the next bank)
 
 ; A = colour plan: lut/lut2/lnext hold it (loaded from the directory if not)
 ensure_plan:
@@ -1423,6 +1423,22 @@ op_copypage:
     beq @sc_rts
     ldx tmp6
     beq @sc_from0           ; scrolling from page 0 -> defer as copy(0) + pscroll
+    cpx front
+    beq @sc_disp
+    cpx back
+    beq @sc_disp
+    jsr save67              ; a kept picture: draw it once, then the same
+    lda tmp5
+    pha
+    lda tmp6
+    jsr materialize
+    pla
+    sta tmp5
+    jsr load67
+    pla
+    pla
+    jmp @sc_from0
+@sc_disp:
     lda pscroll,x
     bne @sc_eager           ; source already has a deferred scroll: run eagerly
     lda pkind,x
@@ -1446,8 +1462,9 @@ op_copypage:
     ldx tmp7
     lda #2
     sta pkind,x
-    lda #0
+    lda tmp6
     sta pfa,x
+    lda #0
     sta pend_lo,x
     sta pend_hi,x
     lda tmp5
@@ -1496,6 +1513,11 @@ op_copypage:
     cmp tmp7
     beq @pl_mat             ; circular: materialize src first
 @pl_clone:
+    cpx front               ; a page never on display (X = source) holds a
+    beq @pl_cl              ; picture copied from again and again: draw it
+    cpx back                ; once, rather than its records on every copy
+    bne @pl_mat
+@pl_cl:
     jmp clone_deferred
 @pl_mat:
     jsr save67

@@ -9,6 +9,7 @@ import (
 
 	"github.com/tonym128/another-nes-go/internal/awbase"
 	"github.com/tonym128/another-nes-go/internal/awvm"
+	"github.com/tonym128/another-nes-go/internal/colourplan"
 )
 
 // SkipSpec is one "hold Start to skip" entry.
@@ -27,9 +28,13 @@ type Config struct {
 	BakeMerge      bool // ... and merge runs of fixed-position draws
 	BakeExact      bool // ... but only shapes never drawn at a variable position
 	DPCMSFX        bool
+	OwnSounds      bool               // the sounds are not Another World's: no patches made for its resources
+	Colours        *colourplan.Tuning // nil: the default
 	ProfileSeconds float64
 	ProfileDemo3   bool
 	ProfileWalkers bool
+	Keys           []string // recorded input to profile with (relative to Dir)
+	KillVars       []awvm.IVar
 	StringsPath    string
 	InitialVars    []awvm.IVar
 	SkipIntro      *SkipSpec
@@ -135,6 +140,52 @@ func ParseConfig(raw []byte, dir string) (*Config, error) {
 				return nil, err
 			}
 			cfg.ProfileWalkers = awbase.Truthy(v, true)
+		case "own_sounds":
+			if err := dec.Decode(&cfg.OwnSounds); err != nil {
+				return nil, err
+			}
+		case "colour_plan":
+			t := colourplan.DefaultTuning()
+			v := struct {
+				Palette string
+				Merge   *float64
+				Power   *float64
+				ByTime  *bool `json:"by_time"`
+				Weight  *map[int]float64
+				Parts   *map[int]map[int]float64 `json:"part_weight"`
+			}{Merge: &t.Merge, Power: &t.Power, ByTime: &t.ByTime, Weight: &t.Weight, Parts: &t.Parts}
+			if err := dec.Decode(&v); err != nil {
+				return nil, err
+			}
+			t.Mesen = v.Palette == "mesen"
+			cfg.Colours = &t
+		case "profile_keys":
+			var v []string
+			if err := dec.Decode(&v); err != nil {
+				return nil, err
+			}
+			for _, k := range v {
+				if !filepath.IsAbs(k) {
+					k = filepath.Join(dir, k)
+				}
+				cfg.Keys = append(cfg.Keys, k)
+			}
+		case "kill_vars":
+			var v map[string]any
+			if err := dec.Decode(&v); err != nil {
+				return nil, err
+			}
+			for kk, vv := range v {
+				k, err := awbase.ParseNum(kk)
+				if err != nil {
+					return nil, err
+				}
+				n, ok := awbase.Num(vv)
+				if !ok {
+					return nil, fmt.Errorf("kill_vars[%q] is not a number", kk)
+				}
+				cfg.KillVars = append(cfg.KillVars, awvm.IVar{K: k, V: int(n)})
+			}
 		case "strings":
 			var v string
 			if err := dec.Decode(&v); err != nil {

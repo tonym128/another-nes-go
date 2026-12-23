@@ -214,32 +214,31 @@ func (w *walker) polygon(p, x, y, color int) {
 	}
 }
 
-// cull drops scanlines that later layers cover completely. Lines 2 and 6 of
-// a tile row also choose the tiles' palettes, and each choice depends on the
-// one before, so those lines always stay: the result is the same page, tile
-// palettes included. y0 is the screen line spans' y values count from (only
-// known, and culling only done, for fixed-position shapes).
-func cull(layers []layer) []layer {
-	var covered [scrH][scrW]bool
-	out := make([]layer, 0, len(layers))
+// trim cuts the ends of scanlines that later layers cover, and drops those they
+// cover completely. On the lines that choose the tiles' palettes this can change
+// the choice, for better as often as for worse.
+func trim(layers []layer) []layer {
+	covered := map[[2]int]bool{}
+	var out []layer
 	for i := len(layers) - 1; i >= 0; i-- {
 		l := layers[i]
+		plain := l.color != colBlend && l.color != colCopy
 		var keep []span
 		for _, s := range l.spans {
-			vis := s.y&3 == 2
-			for x := s.xl; x <= s.xr && !vis; x++ {
-				vis = !covered[s.y][x]
+			for s.xl <= s.xr && covered[[2]int{s.y, s.xl}] {
+				s.xl++
 			}
-			if vis {
+			for s.xl <= s.xr && covered[[2]int{s.y, s.xr}] {
+				s.xr--
+			}
+			if s.xl <= s.xr {
 				keep = append(keep, s)
 			}
 		}
-		// Blending keeps what is under it; copying from page 0 draws nothing
-		// when the page drawn on is page 0 itself. Neither covers anything.
-		if l.color != colBlend && l.color != colCopy {
-			for _, s := range l.spans {
+		if plain {
+			for _, s := range keep {
 				for x := s.xl; x <= s.xr; x++ {
-					covered[s.y][x] = true
+					covered[[2]int{s.y, x}] = true
 				}
 			}
 		}
@@ -273,6 +272,12 @@ func encode(layers []layer) (out []byte, ok bool) {
 		return nil, false
 	}
 	out = []byte{byte(x0), byte(x0 >> 8), byte(y0), byte(x1 - x0), byte(y1 - y0)}
+	return append(out, segments(layers, x0, y0)...), true
+}
+
+// segments are encode's, for coordinates that count from x0, y0, and the $FF
+// after them.
+func segments(layers []layer, x0, y0 int) (out []byte) {
 	for _, l := range layers {
 		sp := l.spans
 		for i := 0; i < len(sp); {
@@ -309,5 +314,5 @@ func encode(layers []layer) (out []byte, ok bool) {
 			i = j
 		}
 	}
-	return append(out, 0xFF), true
+	return append(out, 0xFF)
 }

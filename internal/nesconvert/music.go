@@ -27,8 +27,9 @@ func NesTimer(period int) int {
 // slots), then 2-byte stream addresses per slot, then the row streams. A
 // row: a flags byte (bits 0-3 channel has an event, bit 4 mark), the mark
 // value (2 bytes) if any, then per channel: $00-$3F note (volume) + timer lo,
-// timer hi; $40 stop; $80-$BF volume only. tools/awnes.py convert_music.
-func ConvertMusic(mod []byte) ([]byte, error) {
+// timer hi; $40 stop; $80-$BF volume only. base: the block's address, $A000 plus
+// whole pages. tools/awnes.py convert_music.
+func ConvertMusic(mod []byte, base int) ([]byte, error) {
 	if len(mod) < 0xC0 {
 		return nil, nil
 	}
@@ -121,7 +122,7 @@ func ConvertMusic(mod []byte) ([]byte, error) {
 			}
 		}
 	}
-	addr := 0xA000 + len(head) + 2*len(slots)
+	addr := base + len(head) + 2*len(slots)
 	var table []byte
 	for _, st := range streams {
 		table = append(table, byte(addr), byte(addr>>8))

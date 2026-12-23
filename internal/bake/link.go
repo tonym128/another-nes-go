@@ -5,6 +5,7 @@ import (
 	"sort"
 
 	"github.com/tonym128/another-nes-go/internal/awbase"
+	"github.com/tonym128/another-nes-go/internal/awvm"
 )
 
 // Part is one game part's bytecode with the polygon segments it draws from.
@@ -27,16 +28,18 @@ type Segment struct {
 
 // Options limit and tune Link.
 type Options struct {
-	FirstBank int  // ROM bank number of the first baked data bank
-	MaxBanks  int  // banks there is room for
-	Merge     bool // merge runs of fixed-position draws into one shape
-	Exact     bool // leave shapes alone that are drawn at variable positions (tests)
+	FirstBank int            // ROM bank number of the first baked data bank
+	MaxBanks  int            // banks there is room for
+	Merge     bool           // merge runs of fixed-position draws into one shape
+	Exact     bool           // leave shapes alone that are drawn at variable positions (tests)
+	Overlays  *awvm.Overlays // foregrounds to paint into their backdrops (may be nil)
 }
 
 // Result is the baked data and what was done.
 type Result struct {
 	Banks                [][]byte
 	Shapes, Skipped      int // shapes (polygon trees) baked / left as they were
+	Overlays             int // foreground draws, merged, that only repair what moved
 	Draws, Merged, Runs  int // draw ops baked one by one / merged / into this many
 	Bytes, Links, Blocks int
 	InGaps               int // of Bytes, put where polygons were
@@ -66,6 +69,8 @@ const (
 	opJump   = 0x07
 	opKill   = 0x11
 	opReturn = 0x05
+
+	overlayLink = -2 // linkKey.raw of an overlay
 )
 
 // scan follows a part's bytecode: its draws in address order, and every
@@ -193,9 +198,9 @@ func bakeOp(o op) ([]byte, bool) {
 		return nil, false
 	}
 	if !o.fixed {
-		ls = moved(ls, refX>>1, hiMul(refY))
+		ls = moved(trim(ls), refX>>1, hiMul(refY))
 	} else {
-		ls = moved(cull(ls), o.x>>1, scaleY(o.y))
+		ls = moved(trim(ls), o.x>>1, scaleY(o.y))
 	}
 	b, ok := encode(ls)
 	return b, ok && len(b) <= bankSize
@@ -205,33 +210,52 @@ func bakeOp(o op) ([]byte, bool) {
 type run struct {
 	ops  []op
 	data []byte
+	over bool // an overlay
 }
 
 // runs finds the draws to merge: consecutive, fixed, at a known zoom, from baked
 // shapes, with no jump into them after the first.
-func runs(ops []op, targets map[int]bool, baked func(op) bool) []run {
-	var out []run
+// Overlays (over) only merge with one another; extra gives the draws to paint
+// with a fixed one. Those, and overlays, make a run even alone.
+func runs(ops []op, targets map[int]bool, baked, over func(op) bool, extra func(op) []op) (out []run, failed []op) {
 	var cur []op
 	flush := func() {
-		for len(cur) > 1 {
+		for len(cur) > 1 || len(cur) == 1 && (over(cur[0]) || len(extra(cur[0])) > 0) {
 			n := len(cur)
 			var data []byte
-			for ; n > 1; n-- {
+			isOver, least := over(cur[0]), 2
+			if isOver || len(extra(cur[0])) > 0 {
+				least = 1
+			}
+			for ; n >= least; n-- {
 				var ls []layer
-				for _, o := range cur[:n] {
+				add := func(o op) {
 					l, _ := flatten(root{o.seg, o.off}, o.zoom, true, o.x, o.y)
 					ls = append(ls, l...)
 				}
-				if b, ok := encode(cull(ls)); ok && len(b) <= bankSize {
+				for _, o := range cur[:n] {
+					add(o)
+					for _, e := range extra(o) {
+						add(e)
+					}
+				}
+				enc := encode
+				if isOver {
+					enc = encodeOverlay
+				}
+				if b, ok := enc(trim(ls)); ok && len(b) <= bankSize {
 					data = b
 					break
 				}
 			}
-			if n < 2 {
+			if n < least {
+				if least == 1 {
+					failed = append(failed, cur[0])
+				}
 				cur = cur[1:]
 				continue
 			}
-			out = append(out, run{append([]op(nil), cur[:n]...), data})
+			out = append(out, run{append([]op(nil), cur[:n]...), data, isOver})
 			cur = cur[n:]
 		}
 		cur = nil
@@ -240,7 +264,7 @@ func runs(ops []op, targets map[int]bool, baked func(op) bool) []run {
 		ok := o.fixed && !o.varZoom && baked(o)
 		if len(cur) > 0 {
 			last := cur[len(cur)-1]
-			if !ok || targets[o.pc] || last.pc+last.n != o.pc {
+			if !ok || targets[o.pc] || last.pc+last.n != o.pc || over(last) != over(o) {
 				flush()
 			}
 		}
@@ -249,7 +273,7 @@ func runs(ops []op, targets map[int]bool, baked func(op) bool) []run {
 		}
 	}
 	flush()
-	return out
+	return out, failed
 }
 
 // gap is a run of polygon bytes nothing reads any more, within one bank.
@@ -403,7 +427,7 @@ func Link(parts []*Part, o Options) (*Result, error) {
 	sort.SliceStable(keep, func(i, j int) bool { return keep[i].value > keep[j].value })
 
 	for ; ; keep = keep[:len(keep)*97/100] {
-		if len(keep) == 0 || o.MaxBanks <= 0 {
+		if len(keep) == 0 || o.MaxBanks < 0 { // (without a spare bank there is still the polygons' own room)
 			res.Skipped = total
 			return res, nil
 		}
@@ -465,7 +489,7 @@ func Link(parts []*Part, o Options) (*Result, error) {
 		type linkKey struct {
 			seg *Segment
 			to  [2]int
-			raw int // polygons to use at other zooms, -1: always baked
+			raw int // polygons to use at other zooms, -1: always baked, overlayLink
 		}
 		links, next, full := map[linkKey]int{}, map[*Segment]int{}, false
 		link := func(s *Segment, data []byte, raw int) int {
@@ -510,11 +534,22 @@ func Link(parts []*Part, o Options) (*Result, error) {
 		}
 		var patches []patch
 		*res = Result{Shapes: len(keep), Skipped: total - len(keep)}
+		partRuns := make([][]run, len(parts))
+		if o.Merge {
+			for i, p := range parts {
+				partRuns[i] = overlayRuns(p, partOps[i], partTargets[i], baked, o.Overlays)
+			}
+		}
 		for i, p := range parts {
 			merged := map[int]bool{}
 			if o.Merge {
-				for _, r := range runs(partOps[i], partTargets[i], baked) {
-					at := link(p.Poly, r.data, -1) >> 1
+				for _, r := range partRuns[i] {
+					raw := -1
+					if r.over {
+						raw = overlayLink
+						res.Overlays++
+					}
+					at := link(p.Poly, r.data, raw) >> 1
 					first, last := r.ops[0], r.ops[len(r.ops)-1]
 					end := last.pc + last.n
 					patches = append(patches, patch{p, first.pc, []byte{
@@ -555,6 +590,9 @@ func Link(parts []*Part, o Options) (*Result, error) {
 		}
 		for k, at := range links {
 			b := []byte{0x01, 0x80 | byte(k.to[0]), byte(k.to[1]), byte(k.to[1] >> 8)}
+			if k.raw == overlayLink {
+				b[0] = 0x05
+			}
 			if k.raw >= 0 {
 				b[0] = 0x03
 				b = append(b, byte(k.raw), byte(k.raw>>8))
@@ -573,6 +611,6 @@ func Link(parts []*Part, o Options) (*Result, error) {
 }
 
 func (r *Result) String() string {
-	return fmt.Sprintf("%d of %d shapes baked: %d draws, %d more merged into %d; %d B (%d in place of polygons) in %d banks, %d links",
-		r.Shapes, r.Shapes+r.Skipped, r.Draws, r.Merged, r.Runs, r.Bytes, r.InGaps, len(r.Banks), r.Links)
+	return fmt.Sprintf("%d of %d shapes baked: %d draws, %d more merged into %d (%d overlays); %d B (%d in place of polygons) in %d banks, %d links",
+		r.Shapes, r.Shapes+r.Skipped, r.Draws, r.Merged, r.Runs, r.Overlays, r.Bytes, r.InGaps, len(r.Banks), r.Links)
 }

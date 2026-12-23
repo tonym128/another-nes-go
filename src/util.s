@@ -477,9 +477,8 @@ util_music:
     cmp m1
     bne @nx
     iny
-    lda (ptr0),y
-    cmp m1+1
-    beq @got
+    lda m1+1                ; (a resource's high byte is 0: the module's
+    beq @got                ; page in its bank is there instead)
     dey
 @nx:
     iny
@@ -487,22 +486,26 @@ util_music:
     iny
     bne @find
 @got:
+    lda #0
+    sta snd_on              ; the NMI leaves the player alone meanwhile
+    lda (ptr0),y
+    ora #$A0
+    sta snd_page
     iny
     lda (ptr0),y
     pha
-    lda #0
-    sta snd_on              ; the NMI leaves the player alone meanwhile
     jsr snd_silence
     pla
     ora #ROM
     sta snd_bank
     sta shA
     sta MMC5_BANKA
-    lda $A000
-    sta snd_nord
-    lda $A001
+    jsr snd_orders
+    iny
+    lda (snd_ptr),y
     sta snd_step
-    lda $A002
+    iny
+    lda (snd_ptr),y
     sta snd_step+1
     lda m2
     ora m2+1
@@ -511,8 +514,10 @@ util_music:
 @own:
     lda tmp4
     sta snd_ord
-    cmp snd_nord
-    bcs @r
+    jsr snd_orders
+    cmp snd_ord
+    beq @r
+    bcc @r
     jsr snd_seek
     lda #0
     sta snd_acc
@@ -550,18 +555,34 @@ snd_tempo:
 @r:
     rts
 
+; the module's number of orders -> A; snd_ptr at its start, Y = 0
+snd_orders:
+    ldy #0
+    sty snd_ptr
+    lda snd_page
+    sta snd_ptr+1
+    lda (snd_ptr),y
+    rts
+
 ; snd_ord -> snd_ptr at that order's pattern, 64 rows (module bank at $A000)
 snd_seek:
+    jsr snd_orders
+    sta snd_rows            ; (for now)
+    lda #3
+    sta snd_ptr
     ldy snd_ord
-    lda $A003,y             ; the pattern's slot
+    lda (snd_ptr),y         ; the pattern's slot
     asl a
     clc
-    adc snd_nord
+    adc snd_rows
     tay                     ; 2 x slot + orders (assumes fewer than 128 of each)
-    lda $A003,y
-    sta snd_ptr
-    lda $A004,y
+    lda (snd_ptr),y
+    pha
+    inc snd_ptr
+    lda (snd_ptr),y
     sta snd_ptr+1
+    pla
+    sta snd_ptr
     lda #64
     sta snd_rows
     rts
@@ -689,9 +710,11 @@ snd_row:
     dec snd_rows
     bne @r
     inc snd_ord
-    lda snd_ord
-    cmp snd_nord
-    bcc @more
+    jsr snd_orders
+    cmp snd_ord
+    beq @end
+    bcs @more
+@end:
     lda #0                  ; end of the module
     sta snd_on
     jmp snd_silence
