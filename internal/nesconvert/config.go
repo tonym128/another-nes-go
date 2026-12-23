@@ -29,6 +29,7 @@ type Config struct {
 	BakeExact      bool // ... but only shapes never drawn at a variable position
 	DPCMSFX        bool
 	SoundPatches   bool               // use the patches made by hand for Another World's sounds
+	PatchFile      string             // the game's own patches instead (relative to Dir)
 	MaxDrops       int                // pictures dropped in a row before one is shown anyway
 	SelectPart     int                // the part the Select button goes to, 0: none
 	Colours        *colourplan.Tuning // nil: the default
@@ -143,8 +144,20 @@ func ParseConfig(raw []byte, dir string) (*Config, error) {
 			}
 			cfg.ProfileWalkers = awbase.Truthy(v, true)
 		case "sound_patches":
-			if err := dec.Decode(&cfg.SoundPatches); err != nil {
+			var v any
+			if err := dec.Decode(&v); err != nil {
 				return nil, err
+			}
+			switch v := v.(type) {
+			case bool:
+				cfg.SoundPatches = v
+			case string:
+				cfg.PatchFile = v
+				if !filepath.IsAbs(v) {
+					cfg.PatchFile = filepath.Join(dir, v)
+				}
+			default:
+				return nil, fmt.Errorf("sound_patches is neither true, false nor a file")
 			}
 		case "max_drops":
 			if err := dec.Decode(&cfg.MaxDrops); err != nil {

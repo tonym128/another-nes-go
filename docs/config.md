@@ -38,8 +38,42 @@ cartridge. See [perf-baked-shapes.md](perf-baked-shapes.md).
 
 | Key | Default | |
 |---|---|---|
-| `sound_patches` | `false` | use the patches made by hand for *Another World*'s sounds. Without it effects are synthesised from the samples |
+| `sound_patches` | `false` | `true`: use the patches made by hand for *Another World*'s sounds. A file name, relative to the config: the game's own, see below. An effect without a patch becomes a single note worked out from its sample |
 | `dpcm_sfx` | `false` | play some of *Another World*'s effects as samples |
+
+### Your own patches
+
+A JSON file with a patch for each sound resource that should have one:
+
+```json
+{
+  "62": {"note": 25, "script": [["pulse", 67, 18, 15, -10, 15, 2], ["noise", 3, 14, 15, -14], ["wait", 5], ["triangle", 24, 12, 37]]},
+  "47": {"note": 25, "layered": true, "script": [["triangle", 26, 3, 114], ["noise", 12, 4, 7, -28]]}
+}
+```
+
+`note` is the frequency number (0-39) the game plays the sound with when it should sound as written; other numbers
+move it up or down. A script runs until its last command, and only one runs at a time. A `layered` patch starts all
+its voices at once and leaves a running script alone, which suits footsteps and knocks; it cannot `wait`.
+
+| Command | Numbers, those in brackets can be left out |
+|---|---|
+| `wait` | frames |
+| `triangle` | note, frames, slide |
+| `pulse` | note, frames, volume, fade, [slide, duty 0-3, vibrato 0-3] |
+| `noise` | period, frames, volume, fade, [slide, metallic 0-1, follow the note 0-1] |
+| `triangle_slide` | slide |
+| `pulse_slide` | slide, fade |
+| `noise_slide` | slide, fade, [period, metallic]: `null` keeps what it is |
+| `pulse_volume`, `noise_volume` | volume, fade |
+
+- Frames are 1/60 s. Volume is 0 to 15, and is scaled by the volume the game asks for. The triangle has none.
+- `fade` is added to the volume every frame, in sixteenths: -16 loses one step a frame.
+- Notes are semitones above 55 Hz for `pulse` and above 27.5 Hz for `triangle`. `slide` is added to the voice's
+  timer every frame, so positive goes down.
+- A noise period of 0 hisses and 15 rumbles; its slide is in sixteenths of a period.
+
+`pulse` is the channel the third voice of the music has: that voice is silent while an effect uses it.
 
 ## Colours
 
